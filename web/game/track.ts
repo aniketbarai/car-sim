@@ -135,3 +135,51 @@ export function nearestOnTrack(track: Track, x: number, y: number, hint: number)
   const lateral = dx * p.nx + dy * p.ny;
   return { index: best, distance: Math.hypot(dx, dy), lateral };
 }
+
+// Surface grip for a point in the world: asphalt inside the road, a slightly lower
+// grip on the kerb just outside it, and grass beyond that.
+export const SURFACE = {
+  asphalt: 1.0,
+  kerb: 0.9,
+  grass: 0.55,
+} as const;
+
+export function surfaceMuAt(track: Track, x: number, y: number): number {
+  const pts = track.points;
+  const n = pts.length;
+  let best = 0;
+  let bestD2 = Infinity;
+  for (let i = 0; i < n; i++) {
+    const dx = pts[i].x - x;
+    const dy = pts[i].y - y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      best = i;
+    }
+  }
+  const p = pts[best];
+  const lateral = Math.abs((x - p.x) * p.nx + (y - p.y) * p.ny);
+  if (lateral <= track.halfWidth) return SURFACE.asphalt;
+  if (lateral <= track.halfWidth + 0.9) return SURFACE.kerb;
+  return SURFACE.grass;
+}
+
+// Bounds for the minimap: maps world coordinates into an SVG box of `width` x `height`.
+export const TRACK_BOUNDS = (() => {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of COASTLINE_LOOP.points) {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+  }
+  const width = 180;
+  const height = 180;
+  const span = Math.max(maxX - minX, maxY - minY);
+  const scale = (width - 16) / span;
+  return { minX, minY, maxX, maxY, scale, width, height };
+})();

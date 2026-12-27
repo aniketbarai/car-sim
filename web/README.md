@@ -1,41 +1,35 @@
-# car-sim web layer
+# car-sim — browser driving game
 
-The public web presence for **car-sim**, a realistic driving simulator built in Unreal Engine 5.
-This Next.js app is what gets deployed to **Vercel** — the game binary itself is distributed
-on **itch.io** (see `/download`).
+The site is a single browser game, **Coastline Loop**, built with Next.js and three.js.
+It deploys to Vercel as-is.
 
-## What's inside
-- `/` — marketing / landing page
-- `/download` — download page + system requirements + controls (links to itch.io)
-- `/leaderboard` — global fastest-lap board (client) + submit form (for API testing)
-- `/api/leaderboard` — GET (list) and POST (submit a lap) endpoints
-
-## Local development
+## Run locally
 ```bash
 npm install
 npm run dev      # http://localhost:3000
 ```
 
-Without a Vercel KV store configured, the leaderboard uses an in-memory fallback seeded with
-sample laps. It resets when the dev server restarts — fine for local testing.
+## Layout
+- `app/page.tsx` — the game page (the homepage)
+- `components/DrivingGame.tsx` — rendering, input, HUD, camera, sound, lap timing
+- `game/vehicle.ts` — four-wheel vehicle dynamics (tyres, load transfer, drivetrain, brakes)
+- `game/track.ts` — the track geometry, surface grip (asphalt / kerb / grass), minimap bounds
 
-## Persisting the leaderboard (Vercel KV)
-On Vercel, create a KV store and link it to the project, then the app uses it automatically
-(no code change). It reads these env vars:
-```
-KV_REST_API_URL=...
-KV_REST_API_TOKEN=...
-```
-If those are absent at runtime, it silently falls back to in-memory (non-persistent).
+## Physics model
+- Per-wheel vertical load: static split, longitudinal and lateral load transfer, aero downforce.
+- Pacejka Magic Formula tyres (slip ratio and slip angle), combined through a friction circle,
+  with load-sensitive friction.
+- Wheel spin dynamics: drive torque, brake torque and tyre reaction, so wheelspin and wheel
+  lock come from the tyre model.
+- Drivetrain: engine torque curve, six gears, automatic or manual, rev limiter, shift torque cut,
+  engine braking, optional traction control.
+- Ackermann steering with speed-sensitive lock.
+- Aero drag, rolling resistance, per-wheel surface grip.
 
-> For production scale you may swap `lib/leaderboard.ts` for Postgres/Supabase or Upstash
-> Redis — the `listLeaderboard` / `addEntry` interface stays the same.
+## Controls
+W/↑ throttle · S/↓ brake · A/D or ←/→ steer · Space handbrake · Q/E manual shift ·
+G gearbox auto/manual · T traction control · C camera · M sound · R reset · P/Esc pause.
+Gamepad: left stick steer, RT throttle, LT brake, A handbrake, LB/RB shift, Y reset, B camera.
 
-## Deploy to Vercel
-```bash
-# From this folder, with the Vercel CLI:
-vercel            # preview
-vercel --prod     # production
-```
-Or push this `web/` folder to a Git repo and import it in the Vercel dashboard. Vercel detects
-Next.js automatically.
+## Deploy
+Import the repo in Vercel with the root directory set to `web`. Vercel detects Next.js.

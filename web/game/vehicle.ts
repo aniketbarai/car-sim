@@ -1,173 +1,390 @@
-// Planar vehicle dynamics: bicycle model with Pacejka "Magic Formula" tire forces,
-// longitudinal weight transfer, aero/rolling drag, and a friction-circle limit.
-// Units: meters, seconds, kilograms, radians.
+// Four-wheel vehicle dynamics for the browser sim.
+//
+// Model summary
+//  - Rigid body in the plane (vx, vy, yaw rate) with mass, yaw inertia and CG height.
+//  - Per-wheel vertical load: static split, longitudinal and lateral load transfer,
+//    aero downforce. Loads feed back into tire grip (load sensitivity).
+//  - Per-wheel tire forces from Pacejka Magic Formula curves (pure longitudinal slip
+//    ratio and lateral slip angle), combined through a friction-circle limit.
+//  - Per-wheel spin dynamics: drive torque, brake torque and tire reaction, so wheelspin
+//    and wheel lock arise from the tire model rather than being scripted.
+//  - Drivetrain: engine torque curve, gear ratios, automatic or manual shifting,
+//    rev limiter, shift torque cut, engine braking.
+//  - Ackermann steering with a speed-sensitive lock.
+//  - Aero drag, rolling resistance, and per-wheel surface friction.
+//
+// Units: meters, seconds, kilograms, radians, newtons, newton-meters.
 
-export interface VehicleParams {
-  mass: number; // kg
-  wheelbase: number; // m
-  cgToFront: number; // m (a)
-  cgToRear: number; // m (b)
-  cgHeight: number; // m (h)
-  yawInertia: number; // kg m^2
-  mu: number; // peak tire friction on asphalt
-  maxEngineForce: number; // N at low speed
-  maxBrakeForce: number; // N total
-  maxSteer: number; // rad at low speed
-  dragCoef: number; // 0.5 * rho * Cd * A
-  rollingCoef: number;
-  maxSpeed: number; // m/s, soft limit via power falloff
-}
+export const G = 9.81;
+const RHO_AIR = 1.225;
 
-export const CAR: VehicleParams = {
-  mass: 1300,
-  wheelbase: 2.6,
-  cgToFront: 1.1,
+export const CAR = {
+  mass: 1350,
+  wheelbase: 2.7,
+  cgToFront: 1.2,
   cgToRear: 1.5,
-  cgHeight: 0.5,
-  yawInertia: 2300,
-  mu: 1.45,
-  maxEngineForce: 7000,
-  maxBrakeForce: 14000,
-  maxSteer: 0.55,
-  dragCoef: 0.42,
-  rollingCoef: 0.015,
-  maxSpeed: 78,
-};
+  cgHeight: 0.55,
+  trackWidth: 1.6,
+  yawInertia: 2800,
+
+  wheelRadius: 0.33,
+  wheelInertia: 1.2,
+  tireFz0: 3400, // reference load per tire for load sensitivity
+  muPeak: 1.05, // peak friction for the dry asphalt reference
+
+  cdA: 0.65, // drag area (Cd * A), m^2
+  clA: 1.1, // lift area, negative lift = downforce
+  rollingCoef: 0.012,
+
+  gearRatios: [3.4, 2.2, 1.6, 1.25, 1.0, 0.82],
+  finalDrive: 3.6,
+  driveEfficiency: 0.9,
+  idleRpm: 900,
+  redlineRpm: 7200,
+  shiftUpRpm: 6500,
+  shiftDownRpm: 2600,
+  shiftTime: 0.25, // seconds of torque cut during a shift
+
+  // Engine torque curve (rpm, N m).
+  torqueRpm: [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 7200],
+  torqueNm: [0, 120, 210, 265, 290, 300, 292, 265, 250],
+
+  brakeFront: 2200, // N m per front wheel at full pedal
+  brakeRear: 1300, // N m per rear wheel at full pedal
+  handbrakeRear: 1500, // extra N m per rear wheel
+
+  maxSteer: 0.6, // rad, lock at standstill
+  steerRate: 2.2, // rad/s, road-wheel angle rate
+} as const;
+
+export type Wheel = 0 | 1 | 2 | 3; // FL, FR, RL, RR
+export const FL: Wheel = 0;
+export const FR: Wheel = 1;
+export const RL: Wheel = 2;
+export const RR: Wheel = 3;
+
+// Position of each wheel in the body frame (x forward, y left), meters.
+const WHEEL_POS: [number, number][] = [
+  [CAR.cgToFront, CAR.trackWidth / 2],
+  [CAR.cgToFront, -CAR.trackWidth / 2],
+  [-CAR.cgToRear, CAR.trackWidth / 2],
+  [-CAR.cgToRear, -CAR.trackWidth / 2],
+];
 
 export interface VehicleState {
   x: number; // world position (m)
   y: number;
-  heading: number; // rad, 0 = +x axis
-  vx: number; // body-frame forward velocity
-  vy: number; // body-frame lateral velocity (+ left)
+  heading: number; // rad
+  vx: number; // body-frame forward speed (m/s)
+  vy: number; // body-frame lateral speed (m/s), + left
   yawRate: number; // rad/s
-  steer: number; // current front wheel angle (rad)
-  ax: number; // longitudinal accel, for HUD
+  steer: number; // road-wheel angle at the wheel centre (rad)
+  omega: [number, number, number, number]; // wheel spin rates (rad/s)
+  gear: number; // 1..6
+  rpm: number; // engine speed
+  shiftTimer: number; // s remaining in a torque cut
+  ax: number; // longitudinal acceleration from tire forces (m/s^2)
+  ay: number; // lateral acceleration from tire forces (m/s^2)
+  fz: [number, number, number, number]; // vertical load per wheel (N)
+  slipAngle: [number, number, number, number];
+  slipRatio: [number, number, number, number];
+  skid: [boolean, boolean, boolean, boolean];
+  surfaceMu: [number, number, number, number];
 }
 
 export interface Controls {
   throttle: number; // 0..1
   brake: number; // 0..1
-  steer: number; // -1..1 (+1 = left)
+  steer: number; // -1..1, + = left
   handbrake: boolean;
+  autoShift: boolean;
+  tractionControl: boolean; // cuts drive torque when the driven wheels slip
+  shift: -1 | 0 | 1; // one-shot manual gear request
 }
 
 export function createState(x = 0, y = 0, heading = 0): VehicleState {
-  return { x, y, heading, vx: 0, vy: 0, yawRate: 0, steer: 0, ax: 0 };
+  return {
+    x,
+    y,
+    heading,
+    vx: 0,
+    vy: 0,
+    yawRate: 0,
+    steer: 0,
+    omega: [0, 0, 0, 0],
+    gear: 1,
+    rpm: CAR.idleRpm,
+    shiftTimer: 0,
+    ax: 0,
+    ay: 0,
+    fz: [0, 0, 0, 0],
+    slipAngle: [0, 0, 0, 0],
+    slipRatio: [0, 0, 0, 0],
+    skid: [false, false, false, false],
+    surfaceMu: [1, 1, 1, 1],
+  };
 }
 
-// Pacejka Magic Formula (normalized slip). Returns a value in [-1, 1] times peak.
-function magic(slip: number, B: number, C: number, E: number): number {
-  const bx = B * slip;
-  return Math.sin(C * Math.atan(bx - E * (bx - Math.atan(bx))));
+// Pacejka Magic Formula core. Input is normalized slip; output in [-1, 1].
+function magic(s: number, B: number, C: number, E: number): number {
+  const bs = B * s;
+  return Math.sin(C * Math.atan(bs - E * (bs - Math.atan(bs))));
 }
 
-// Lateral force coefficient for a slip angle (radians). Peak ~ mu.
-function lateralCurve(alpha: number): number {
-  return magic(alpha, 9.0, 1.3, 0.97);
+const LAT = { B: 9.0, C: 1.35, E: 0.95 };
+const LON = { B: 11.0, C: 1.6, E: 0.6 };
+
+// Tire force in the wheel frame. kappa = slip ratio, alpha = slip angle (rad).
+function tireForce(fz: number, mu: number, kappa: number, alpha: number): [number, number] {
+  // Load sensitivity: friction coefficient drops as the load rises.
+  const loadFactor = Math.min(1.1, Math.max(0.7, 1 - 0.1 * (fz / CAR.tireFz0 - 1)));
+  const muEff = mu * CAR.muPeak * loadFactor;
+  const fmax = muEff * fz;
+  let fx = fmax * 1.05 * magic(kappa, LON.B, LON.C, LON.E);
+  let fy = -fmax * magic(alpha, LAT.B, LAT.C, LAT.E);
+  // Combined slip: friction circle.
+  const mag = Math.hypot(fx, fy);
+  if (mag > fmax) {
+    const k = fmax / mag;
+    fx *= k;
+    fy *= k;
+  }
+  return [fx, fy];
 }
 
-const G = 9.81;
-const RHO_DRAG = 1;
+// Road-wheel angle for each front wheel from the centre steer (Ackermann geometry).
+function ackermann(delta: number, wheelY: number): number {
+  if (Math.abs(delta) < 1e-6) return 0;
+  const t = Math.tan(delta);
+  return Math.atan((CAR.wheelbase * t) / (CAR.wheelbase - wheelY * t));
+}
+
+// Speed-sensitive steering lock. Less lock at speed keeps the tires inside their grip.
+export function steerLock(speed: number): number {
+  return 0.03 + (CAR.maxSteer - 0.03) / (1 + Math.pow(speed / 5, 2));
+}
+
+function engineTorque(rpm: number): number {
+  const r = CAR.torqueRpm;
+  const t = CAR.torqueNm;
+  if (rpm <= r[0]) return t[0];
+  for (let i = 1; i < r.length; i++) {
+    if (rpm <= r[i]) {
+      const f = (rpm - r[i - 1]) / (r[i] - r[i - 1]);
+      return t[i - 1] + f * (t[i] - t[i - 1]);
+    }
+  }
+  return t[t.length - 1];
+}
+
+const RPM_PER_RADS = (60 / (2 * Math.PI));
+
+export function gearRpm(omegaRear: number, gear: number): number {
+  return Math.abs(omegaRear) * CAR.gearRatios[gear - 1] * CAR.finalDrive * RPM_PER_RADS;
+}
 
 export function stepVehicle(
   s: VehicleState,
   c: Controls,
-  p: VehicleParams,
   dt: number,
-  surfaceMu: number,
+  surfaceMuAt: (x: number, y: number) => number,
 ): VehicleState {
-  const L = p.wheelbase;
-  const a = p.cgToFront;
-  const b = p.cgToRear;
-  const h = p.cgHeight;
-  const m = p.mass;
+  const m = CAR.mass;
+  const L = CAR.wheelbase;
+  const a = CAR.cgToFront;
+  const b = CAR.cgToRear;
+  const h = CAR.cgHeight;
+  const tw = CAR.trackWidth;
+  const R = CAR.wheelRadius;
+  const Iw = CAR.wheelInertia;
 
-  // Steering: angle limited by speed (less lock at speed), smoothed rate.
   const speed = Math.hypot(s.vx, s.vy);
-  // Lock falls off quickly with speed so the tires stay inside their grip limit.
-  const lock = 0.03 + (p.maxSteer - 0.03) / (1 + Math.pow(speed / 5, 2));
-  const targetSteer = c.steer * lock;
-  const maxRate = 1.3; // rad/s, steering-wheel speed
-  const dSteer = Math.max(-maxRate * dt, Math.min(maxRate * dt, targetSteer - s.steer));
+  const absVx = Math.abs(s.vx);
+
+  // ---- Drivetrain: gear selection and engine speed ----
+  let gear = s.gear;
+  let shiftTimer = Math.max(0, s.shiftTimer - dt);
+  // Road-speed engine rpm. Wheelspin does not raise the engine speed (the ECU and gearbox
+  // work from road speed), which keeps the gearbox from hunting during a launch.
+  const roadRpm = gearRpm(speed / CAR.wheelRadius, gear);
+
+  // While launching, the clutch slips and the engine revs toward a launch speed.
+  // The engine has its own inertia, so it lags the target.
+  const launching = c.throttle > 0 && speed < 8 && gear <= 2;
+  const launchTarget = launching ? CAR.idleRpm + c.throttle * 3800 : CAR.idleRpm;
+  const rpmTarget = Math.max(roadRpm, launchTarget);
+  const rpmEngine = Math.min(
+    CAR.redlineRpm + 200,
+    Math.max(CAR.idleRpm, s.rpm + (rpmTarget - s.rpm) * Math.min(1, dt * 12)),
+  );
+
+  const rpm = rpmEngine;
+
+  if (c.autoShift) {
+    if (shiftTimer <= 0 && gear < 6 && rpm > CAR.shiftUpRpm && c.throttle > 0.05) {
+      gear += 1;
+      shiftTimer = CAR.shiftTime;
+    } else if (shiftTimer <= 0 && gear > 1 && rpm < CAR.shiftDownRpm) {
+      gear -= 1;
+      shiftTimer = CAR.shiftTime;
+    }
+  } else if (c.shift !== 0) {
+    const next = Math.min(6, Math.max(1, gear + c.shift));
+    if (next !== gear) {
+      gear = next;
+      shiftTimer = CAR.shiftTime;
+    }
+  }
+
+  const ratio = CAR.gearRatios[gear - 1] * CAR.finalDrive;
+
+  // Engine torque at the crank (engine braking when off throttle).
+  let engine = 0;
+  if (shiftTimer <= 0 && rpm < CAR.redlineRpm) {
+    engine = c.throttle * engineTorque(rpm);
+  }
+  engine -= (1 - c.throttle) * (10 + 0.01 * rpm) * (rpm > CAR.idleRpm ? 1 : 0);
+  // Torque at the rear wheels (split evenly between the two driven wheels).
+  // Traction control: when the driven wheels slip past a threshold, cut drive torque.
+  let tcFactor = 1;
+  if (c.tractionControl) {
+    const slipRear = (Math.abs(s.slipRatio[RL]) + Math.abs(s.slipRatio[RR])) / 2;
+    if (slipRear > 0.12) tcFactor = Math.max(0.25, 1 - (slipRear - 0.12) * 3);
+  }
+  const driveWheelTorque = engine * ratio * CAR.driveEfficiency * tcFactor;
+  const driveTorque: [number, number, number, number] = [0, 0, driveWheelTorque / 2, driveWheelTorque / 2];
+
+  // ---- Steering ----
+  const targetSteer = c.steer * steerLock(speed);
+  const dSteer = Math.max(-CAR.steerRate * dt, Math.min(CAR.steerRate * dt, targetSteer - s.steer));
   const steer = s.steer + dSteer;
 
-  // Longitudinal drive / brake force at the axles.
-  const vx = s.vx;
-  const sign = vx >= 0 ? 1 : -1;
-  const v = Math.abs(vx);
-  let driveForce = 0;
-  if (c.throttle > 0) {
-    const falloff = Math.max(0, 1 - v / p.maxSpeed);
-    driveForce = c.throttle * p.maxEngineForce * falloff;
+  // ---- Per-wheel steering angle (Ackermann on the front axle) ----
+  const delta: [number, number, number, number] = [
+    ackermann(steer, WHEEL_POS[0][1]),
+    ackermann(steer, WHEEL_POS[1][1]),
+    0,
+    0,
+  ];
+
+  // ---- Vertical loads (static split + load transfer + aero) ----
+  const aeroDown = 0.5 * RHO_AIR * CAR.clA * speed * speed;
+  const fzFrontAxle = (m * G * b) / L - (m * s.ax * h) / L + aeroDown * 0.45;
+  const fzRearAxle = (m * G * a) / L + (m * s.ax * h) / L + aeroDown * 0.55;
+  const latTransfer = (m * s.ay * h) / tw; // total lateral load transfer
+  const rollFront = 0.55;
+  const dFront = latTransfer * rollFront;
+  const dRear = latTransfer * (1 - rollFront);
+  // For a left-hand lateral acceleration (ay > 0) load moves to the right wheels.
+  const fz: [number, number, number, number] = [
+    Math.max(150, fzFrontAxle / 2 + dFront / 2),
+    Math.max(150, fzFrontAxle / 2 - dFront / 2),
+    Math.max(150, fzRearAxle / 2 + dRear / 2),
+    Math.max(150, fzRearAxle / 2 - dRear / 2),
+  ];
+
+  // ---- Brakes ----
+  const brakeTorque: [number, number, number, number] = [
+    c.brake * CAR.brakeFront,
+    c.brake * CAR.brakeFront,
+    c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
+    c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
+  ];
+
+  // ---- Per-wheel tire forces ----
+  const cosH = Math.cos(s.heading);
+  const sinH = Math.sin(s.heading);
+  const omegaNext: [number, number, number, number] = [0, 0, 0, 0];
+  const kappaArr = [0, 0, 0, 0];
+  const alphaArr = [0, 0, 0, 0];
+  const muArr: [number, number, number, number] = [1, 1, 1, 1];
+  let sumFx = 0;
+  let sumFy = 0;
+  let sumMoment = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const [px, py] = WHEEL_POS[i];
+    // Hub velocity in the body frame: v + omega x r.
+    const vpx = s.vx - s.yawRate * py;
+    const vpy = s.vy + s.yawRate * px;
+    const cd = Math.cos(delta[i]);
+    const sd = Math.sin(delta[i]);
+    // Velocity in the wheel frame.
+    const vxw = vpx * cd + vpy * sd;
+    const vyw = -vpx * sd + vpy * cd;
+
+    const kappa = (s.omega[i] * R - vxw) / Math.max(Math.abs(vxw), 1.0);
+    const alpha = Math.atan2(vyw, Math.max(Math.abs(vxw), 0.5));
+
+    // Surface grip under this wheel.
+    const wx = s.x + cosH * px - sinH * py;
+    const wy = s.y + sinH * px + cosH * py;
+    const mu = surfaceMuAt(wx, wy);
+    muArr[i] = mu;
+
+    const [fxw, fyw] = tireForce(fz[i], mu, kappa, alpha);
+
+    // Rotate the wheel-frame force into the body frame.
+    const fxb = fxw * cd - fyw * sd;
+    const fyb = fxw * sd + fyw * cd;
+    sumFx += fxb;
+    sumFy += fyb;
+    sumMoment += px * fyb - py * fxb;
+
+    // Wheel spin: drive torque + brake torque + tire reaction (-Fx * R).
+    const omega = s.omega[i];
+    const tb = brakeTorque[i];
+    const reaction = -fxw * R;
+    const drivingTorque = driveTorque[i] + reaction;
+    // A moving wheel gets the full brake opposing its spin. A stopped wheel is held
+    // by the brake as long as the brake torque exceeds the torque trying to turn it.
+    const brakeSigned =
+      Math.abs(omega) > 1e-3 ? -Math.sign(omega) * tb : -Math.sign(drivingTorque) * Math.min(tb, Math.abs(drivingTorque));
+    let next = omega + ((driveTorque[i] + brakeSigned + reaction) / Iw) * dt;
+    // A brake cannot reverse a wheel: if it would cross zero, the wheel locks at zero.
+    if (tb > 0 && omega !== 0 && Math.sign(next) !== Math.sign(omega)) next = 0;
+    omegaNext[i] = next;
+
+    kappaArr[i] = kappa;
+    alphaArr[i] = alpha;
   }
-  let brakeForce = 0;
-  if (c.brake > 0 && v > 0.05) {
-    brakeForce = -sign * c.brake * p.maxBrakeForce;
-  }
-  // Rear-wheel drive; brakes split 60/40 front/rear.
-  const fxRearCmd = driveForce + brakeForce * 0.4;
-  const fxFrontCmd = brakeForce * 0.6;
 
-  // Aero drag and rolling resistance (opposes motion).
-  const drag = -sign * p.dragCoef * RHO_DRAG * v * v;
-  const rolling = -sign * p.rollingCoef * m * G * (v > 0.1 ? 1 : v * 10);
+  // ---- Aero drag and rolling resistance (body x, opposing motion) ----
+  const drag = -Math.sign(s.vx) * 0.5 * RHO_AIR * CAR.cdA * s.vx * s.vx;
+  const rolling = -CAR.rollingCoef * m * G * Math.tanh(s.vx / 0.3);
 
-  // Static weight distribution + longitudinal transfer (ax from previous step).
-  const axPrev = s.ax;
-  const fzFront = Math.max(200, (m * G * b) / L - (m * axPrev * h) / L);
-  const fzRear = Math.max(200, (m * G * a) / L + (m * axPrev * h) / L);
+  const totalFx = sumFx + drag + rolling;
+  const totalFy = sumFy;
 
-  const mu = p.mu * surfaceMu * (c.handbrake ? 1 : 1);
-  const fMaxF = mu * fzFront;
-  const fMaxR = mu * fzRear * (c.handbrake ? 0.45 : 1);
+  const axForce = totalFx / m;
+  const ayForce = totalFy / m;
 
-  // Slip angles.
-  const vxSafe = Math.max(Math.abs(s.vx), 1.5) * (s.vx < 0 ? -1 : 1);
-  const alphaF = Math.atan2(s.vy + a * s.yawRate, vxSafe) - steer;
-  const alphaR = Math.atan2(s.vy - b * s.yawRate, vxSafe);
+  // Rigid body: include centripetal terms.
+  const dvx = axForce + s.vy * s.yawRate;
+  const dvy = ayForce - s.vx * s.yawRate;
+  const dr = sumMoment / CAR.yawInertia;
 
-  // Longitudinal forces clamped to friction limit, then lateral via friction circle.
-  const fxRear = Math.max(-fMaxR, Math.min(fMaxR, fxRearCmd + drag * 0.5 + rolling * 0.5));
-  const fxFront = Math.max(-fMaxF, Math.min(fMaxF, fxFrontCmd + drag * 0.5 + rolling * 0.5));
+  let nvx = s.vx + dvx * dt;
+  let nvy = s.vy + dvy * dt;
+  let nyaw = s.yawRate + dr * dt;
 
-  const circleR = Math.sqrt(Math.max(0, 1 - Math.pow(fxRear / Math.max(fMaxR, 1), 2)));
-  const circleF = Math.sqrt(Math.max(0, 1 - Math.pow(fxFront / Math.max(fMaxF, 1), 2)));
-
-  // Lateral tire forces (wheel frame). Force opposes the slip direction.
-  const fyFront = -fMaxF * circleF * lateralCurve(alphaF);
-  const fyRear = -fMaxR * circleR * lateralCurve(alphaR);
-
-  // Rotate front tire forces (fxFront along the body x-axis, fyFront perpendicular to the
-  // wheel) into the body frame, then sum with the rear axle.
-  const cosd = Math.cos(steer);
-  const sind = Math.sin(steer);
-  const fxFrontBody = fxFront * cosd - fyFront * sind;
-  const fyFrontBody = fxFront * sind + fyFront * cosd;
-
-  // Longitudinal load transfer follows the tire-force acceleration only (not the
-  // centripetal vy*r term, which would otherwise feed back and unload the tires).
-  const axForce = (fxRear + fxFrontBody) / m;
-  const axBody = axForce + s.vy * s.yawRate;
-  const ayBody = (fyRear + fyFrontBody) / m - s.vx * s.yawRate;
-  const yawAcc = (a * fyFrontBody - b * fyRear) / p.yawInertia;
-
-  let nvx = s.vx + axBody * dt;
-  let nvy = s.vy + ayBody * dt;
-  let nyaw = s.yawRate + yawAcc * dt;
-
-  // Stop creeping when nearly still and not accelerating.
-  if (Math.abs(nvx) < 0.05 && c.throttle === 0) nvx = 0;
-  if (Math.abs(nvy) < 0.02 && Math.abs(nyaw) < 0.005 && c.throttle === 0) {
+  // Come to rest cleanly when nearly stopped and braking.
+  if (speed < 0.05 && c.throttle < 0.01 && c.brake > 0.05) {
+    nvx = 0;
     nvy = 0;
     nyaw = 0;
   }
 
   const heading = s.heading + nyaw * dt;
-  const cos = Math.cos(heading);
-  const sin = Math.sin(heading);
-  const x = s.x + (nvx * cos - nvy * sin) * dt;
-  const y = s.y + (nvx * sin + nvy * cos) * dt;
+  const x = s.x + (nvx * Math.cos(heading) - nvy * Math.sin(heading)) * dt;
+  const y = s.y + (nvx * Math.sin(heading) + nvy * Math.cos(heading)) * dt;
+
+  // Skid marks: a tire is sliding when its slip angle or wheelspin is large.
+  const skid: [boolean, boolean, boolean, boolean] = [false, false, false, false];
+  for (let i = 0; i < 4; i++) {
+    const big = Math.abs(alphaArr[i]) > 0.14 || Math.abs(kappaArr[i]) > 0.3;
+    skid[i] = big && speed > 3;
+  }
 
   return {
     x,
@@ -177,6 +394,16 @@ export function stepVehicle(
     vy: nvy,
     yawRate: nyaw,
     steer,
+    omega: omegaNext,
+    gear,
+    rpm,
+    shiftTimer,
     ax: axForce,
+    ay: ayForce,
+    fz,
+    slipAngle: alphaArr as [number, number, number, number],
+    slipRatio: kappaArr as [number, number, number, number],
+    skid,
+    surfaceMu: muArr,
   };
 }
