@@ -1,1 +1,47 @@
-# car-sim
+# car-sim — Realistic Car Simulator
+
+A realistic driving simulator built with **Unreal Engine 5 + C++**, with Blueprints for
+glue logic, Chaos physics for vehicle dynamics, Blender + Fab/Marketplace for assets,
+and a web layer for distribution and services.
+
+> ⚠️ **Hosting reality check:** A packaged UE5 game is a native desktop binary (5–50 GB).
+> **Vercel cannot host the game itself** — Vercel serves static sites + serverless
+> functions on a CDN and can't run a GPU-bound native executable. What Vercel *is* perfect
+> for is the **web layer around the game**: marketing site, devlog, download/launcher page,
+> leaderboards API, telemetry dashboards, store. The game binary ships through a real
+> distribution platform (itch.io, chosen). See `docs/ARCHITECTURE.md` → Hosting.
+
+## Tech Stack (validated)
+
+| Layer            | Choice                                              |
+|------------------|-----------------------------------------------------|
+| Engine           | Unreal Engine 5 (5.4+)                              |
+| Language         | C++ (core systems) + Blueprints (glue/UI/iteration) |
+| Physics          | Chaos (built-in) — Vehicle System + custom tire model |
+| Animation        | Control Rig + Motion Matching **(for the driver/character, not the car)** |
+| 3D assets        | Blender (custom) + Fab / Unreal Marketplace         |
+| Build/CI         | GitHub Actions → build, sign, package               |
+| Web layer        | Vercel (Next.js, `web/`) — marketing, downloads, leaderboard API |
+| Distribution     | itch.io (chosen); Steam deferred                    |
+| Backend services | Vercel serverless + Postgres/Supabase (leaderboards, profiles) |
+
+## Repo layout (planned)
+
+```
+car-sim/
+├── README.md
+├── docs/
+│   └── ARCHITECTURE.md      # stack, physics model, hosting decision
+├── Source/                 # UE5 C++ gameplay modules (added in engine)
+└── web/                    # Vercel web layer (Next.js): site + leaderboard API
+```
+
+## Getting started
+
+1. Install **Unreal Engine 5.4+** (Epic Games Launcher) and **Visual Studio 2022**
+   (C++ desktop + Game development with C++ workload).
+2. Create the C++ project from the "Vehicle" / "Blank" template.
+3. Enable **Chaos Vehicles** and **Control Rig** plugins.
+4. Build the web layer under `web/` and deploy to Vercel for the public site.
+
+See `docs/ARCHITECTURE.md` for the full design and locked decisions. Web layer: see `web/README.md`.
