@@ -114,3 +114,29 @@ a { color: inherit; text-decoration: none; }
 .note { color: var(--muted); font-size: 13px; margin-top: 14px; }
 
 footer { padding: 40px 0; color: var(--muted); font-size: 13px; }
+
+/* Game */
+.game-wrap { position: relative; width: 100%; height: calc(100vh - 64px); min-height: 520px; overflow: hidden; background: #000; }
+.game-canvas { position: absolute; inset: 0; outline: none; }
+.game-canvas canvas { display: block; width: 100%; height: 100%; }
+.hud { position: absolute; background: rgba(10, 12, 16, 0.72); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; backdrop-filter: blur(6px); font-size: 14px; pointer-events: auto; }
+.hud-top-left { top: 16px; left: 16px; min-width: 220px; }
+.hud-top-right { top: 16px; right: 16px; width: 260px; display: flex; flex-direction: column; gap: 8px; }
+.hud-bottom { bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 18px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.hud-speed { font-size: 46px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.hud-speed small { font-size: 13px; color: var(--muted); margin-left: 6px; font-weight: 600; }
+.hud-row { display: flex; justify-content: space-between; margin-top: 8px; font-variant-numeric: tabular-nums; }
+.hud-row span:first-child { color: var(--muted); }
+.hud-warn { color: var(--accent); font-weight: 800; letter-spacing: 1px; margin-top: 8px; min-height: 1em; }
+.hud-title { font-weight: 800; font-size: 16px; }
+.hud-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 1px; }
+.hud-input { background: var(--bg-soft); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 9px 11px; font-size: 14px; }
+.hud-input:focus { outline: none; border-color: var(--accent); }
+.hud-status { font-size: 13px; color: var(--muted); }
+.hud-status.ok { color: var(--good); }
+.hud-status.err { color: var(--accent); }
+.hud-link { color: var(--accent-2); font-size: 13px; font-weight: 600; }
+@media (max-width: 760px) {
+  .hud-top-right { width: auto; left: 16px; right: 16px; }
+  .hud-bottom { display: none; }
+}

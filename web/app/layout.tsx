@@ -16,6 +16,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <span className="dot" /> car-sim
           </a>
           <nav className="nav-links">
+            <a href="/play">Play</a>
             <a href="/download">Download</a>
             <a href="/leaderboard">Leaderboard</a>
           </nav>
