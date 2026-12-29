@@ -196,7 +196,17 @@ function generateCity() {
           : "buildings";
       blocks.push({ ...box, kind });
 
-      if (kind === "buildings") {
+      if (kind === "buildings" && ["2,2", "5,1"].includes(key)) {
+        // A mall: one large glass block with a few storeys of shops.
+        buildings.push({
+          x0: box.x0 + 4,
+          y0: box.y0 + 4,
+          x1: box.x1 - 4,
+          y1: box.y1 - 4,
+          height: 3.5 * 8,
+          style: 2,
+        });
+      } else if (kind === "buildings") {
         const downtown = Math.max(0, 1 - Math.hypot(box.x0 + 39, box.y0 + 39) / 260);
         const w = (box.x1 - box.x0) / 3;
         const d = (box.y1 - box.y0) / 3;

@@ -84,7 +84,7 @@ export default function DrivingGame() {
     const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4200);
 
     // ---------- world ----------
-    const world = createTraffic(34, window.innerWidth < 900 ? 130 : 300);
+    const world = createTraffic(window.innerWidth < 900 ? 46 : 70, window.innerWidth < 900 ? 240 : 560);
     const env = createEnvironment(world, {
       quality: initial.quality,
       timeOfDay: initial.timeOfDay,
