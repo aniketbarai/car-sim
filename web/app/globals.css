@@ -967,13 +967,52 @@ canvas.game-canvas-el {
   .hud-keys {
     display: none;
   }
+  /* Compact speed/gear bar under the info panel: the road stays clear. */
   .hud-cluster {
     left: 50%;
+    right: auto;
+    top: 8px;
     bottom: auto;
-    top: 76px;
-    transform: translateX(-50%) scale(0.78);
-    transform-origin: top center;
-    padding: 6px 10px;
+    transform: translateX(-50%);
+    padding: 6px 12px;
+    border-radius: 14px;
+    gap: 0;
+  }
+  .cluster {
+    width: auto;
+    height: auto;
+  }
+  .cluster svg.gauge,
+  .cluster-side,
+  .rpm-value {
+    display: none;
+  }
+  .cluster-centre {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+    padding: 0;
+  }
+  .speed-value span {
+    font-size: 26px;
+    letter-spacing: -1px;
+    text-shadow: none;
+  }
+  .speed-unit {
+    margin: 0;
+    font-size: 9px;
+  }
+  .gear-line {
+    margin: 0;
+  }
+  .indicator-row {
+    position: static;
+    margin-left: 12px;
+  }
+  .ind {
+    font-size: 8px;
+    padding: 2px 4px;
   }
   .hud-tl {
     top: 10px;
@@ -1028,12 +1067,15 @@ canvas.game-canvas-el {
 }
 
 @media (max-width: 560px) {
-  .hud-tl {
-    display: none;
-  }
   .hud-cluster {
-    top: 10px;
-    transform: translateX(-50%) scale(0.72);
+    top: 6px;
+    padding: 5px 8px;
+  }
+  .speed-value span {
+    font-size: 22px;
+  }
+  .indicator-row {
+    display: none;
   }
   .touch-steer {
     width: 124px;
