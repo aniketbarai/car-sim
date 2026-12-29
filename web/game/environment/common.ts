@@ -255,6 +255,19 @@ export function instances(
   return m;
 }
 
+/**
+ * Give an InstancedMesh a bounding sphere that covers its instances. Without this three
+ * culls the whole mesh against the geometry bounds at the origin, so a forest can vanish
+ * when the world origin leaves the frustum.
+ */
+export function finalizeInstances(...meshes: THREE.InstancedMesh[]) {
+  for (const m of meshes) {
+    m.instanceMatrix.needsUpdate = true;
+    m.computeBoundingSphere();
+    m.frustumCulled = true;
+  }
+}
+
 // Set an instance from game coordinates (x east, y north, height up).
 export function setAt(
   m: THREE.InstancedMesh,

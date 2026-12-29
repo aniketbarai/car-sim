@@ -19,9 +19,9 @@ export function buildRoads(): THREE.Group {
   const group = new THREE.Group();
   group.name = "roads";
   const asphalt = asphaltTexture(7);
-  const asphaltMat = std({ map: asphalt, roughness: 0.92 });
+  const asphaltMat = std({ map: asphalt, roughness: 0.92, bumpMap: asphalt, bumpScale: 0.035 });
   const pavingTex = speckle([146, 142, 134], 24, 9, 4);
-  const pavingMat = std({ map: pavingTex, roughness: 0.95 });
+  const pavingMat = std({ map: pavingTex, roughness: 0.95, bumpMap: pavingTex, bumpScale: 0.05 });
   const kerbMat = std({ color: 0xc4c1b8, roughness: 0.8 });
   const whiteMat = std({ color: 0xdedcd4, roughness: 0.75 });
   const yellowMat = std({ color: 0xd8a824, roughness: 0.8 });

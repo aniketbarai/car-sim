@@ -48,6 +48,21 @@ for (let i = 0; i < 120 * 60; i++) {
 }
 world.cars.forEach((c, i) => (moved += Math.hypot(c.x - start[i].x, c.y - start[i].y) > 30 ? 1 : 0));
 console.log(`after 120 s: ${bad} non-finite poses, ${moved}/${world.cars.length} city cars moved > 30 m`);
+// Loopers must never end up inside each other: same direction, same lane line, too close.
+let worst = Infinity;
+for (const a of world.loopers) {
+  for (const b of world.loopers) {
+    if (a === b || a.path !== b.path || a.dir !== b.dir) continue;
+    const tx = Math.cos(a.heading) * a.dir;
+    const ty = Math.sin(a.heading) * a.dir;
+    const ahead = (b.x - a.x) * tx + (b.y - a.y) * ty;
+    const side = -(b.x - a.x) * ty + (b.y - a.y) * tx;
+    if (Math.abs(side) < 1.9 && Math.abs(ahead) < worst) worst = Math.abs(ahead);
+  }
+}
+const overtaking = world.loopers.filter((l) => l.path === 0 && l.laneTarget > 3).length;
+console.log("loopers currently overtaking:", overtaking, "| slowest looper:", Math.min(...world.loopers.map((l) => l.speed)).toFixed(1), "m/s");
+console.log("closest same-lane looper gap:", worst === Infinity ? "n/a" : worst.toFixed(2), "m (>= 3.5 is safe)");
 const stuck = world.cars.filter((c) => c.speed < 0.2).length;
 console.log("cars currently stopped:", stuck, "| loopers moving:", world.loopers.filter((l) => l.speed > 1).length);
 

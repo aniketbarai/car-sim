@@ -10,6 +10,7 @@ import { buildRoads } from "./roads";
 import { buildBuildings } from "./buildings";
 import { buildProps } from "./props";
 import { buildMovers } from "./movers";
+import { buildFurniture } from "./furniture";
 import { createColorGrade } from "./grade";
 import { disposeTree } from "./common";
 import { type Environment, type EnvironmentOptions, type Quality } from "./types";
@@ -36,7 +37,8 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
   const buildings = buildBuildings(quality);
   const props = buildProps(quality);
   const movers = buildMovers(world, quality);
-  scene.add(terrain, roads, buildings, props.group, movers.group);
+  const furniture = buildFurniture();
+  scene.add(terrain, roads, buildings, furniture, props.group, movers.group);
   roads.traverse((o) => {
     o.receiveShadow = true;
   });

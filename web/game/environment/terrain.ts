@@ -9,7 +9,7 @@ import {
   mulberry32,
   type Building,
 } from "@/game/world";
-import { addMerged, flat, instances, setAt, speckle, std } from "./common";
+import { addMerged, finalizeInstances, flat, instances, setAt, speckle, std } from "./common";
 import { buildDisplacementMap, mountainsFromDisplacement } from "./displacement";
 import { type Quality } from "./types";
 
@@ -204,7 +204,7 @@ export function buildTerrain(quality: Quality, buildings: Building[]): THREE.Gro
     const s = 0.7 + rand() * 2.1;
     setAt(rockMesh, i, x, -0.2 + rand() * 0.5, y, rand() * 6.28, [s, s * (0.5 + rand() * 0.5), s]);
   }
-  rockMesh.instanceMatrix.needsUpdate = true;
+  finalizeInstances(rockMesh);
 
   // Rooftop water tanks and vents are handled by the building builder; keep buildings referenced
   // so the compiler does not drop the parameter (used for shadow decisions in future).

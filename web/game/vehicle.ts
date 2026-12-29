@@ -98,6 +98,13 @@ export interface VehicleState {
   surfaceMu: [number, number, number, number];
 }
 
+// Per-car setup multipliers from the garage (and a damage penalty from crashes).
+export interface Tuning {
+  power?: number; // engine torque multiplier
+  grip?: number; // tyre friction multiplier
+  brakes?: number; // brake torque multiplier
+}
+
 export interface Controls {
   throttle: number; // 0..1
   brake: number; // 0..1
@@ -210,6 +217,8 @@ export function stepVehicle(
   c: Controls,
   dt: number,
   surfaceMuAt: (x: number, y: number) => number,
+  tuning?: Tuning,
+  damage = 0,
 ): VehicleState {
   const m = CAR.mass;
   const L = CAR.wheelbase;
@@ -292,6 +301,9 @@ export function stepVehicle(
     const slipRear = (Math.abs(s.slipRatio[RL]) + Math.abs(s.slipRatio[RR])) / 2;
     if (slipRear > 0.12) tcFactor = Math.max(0.25, 1 - (slipRear - 0.12) * 3);
   }
+  // Garage engine upgrades and crash damage both scale the torque at the crank.
+  const health = 1 - Math.min(0.6, damage * 0.45);
+  engine *= (tuning?.power ?? 1) * health;
   const driveWheelTorque = engine * ratio * CAR.driveEfficiency * tcFactor;
   const driveTorque: [number, number, number, number] = [0, 0, driveWheelTorque / 2, driveWheelTorque / 2];
 
@@ -336,11 +348,12 @@ export function stepVehicle(
   ];
 
   // ---- Brakes ----
+  const brakeScale = (tuning?.brakes ?? 1) * (1 - Math.min(0.35, damage * 0.3));
   const brakeTorque: [number, number, number, number] = [
-    brakePedal * CAR.brakeFront,
-    brakePedal * CAR.brakeFront,
-    brakePedal * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
-    brakePedal * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
+    brakePedal * CAR.brakeFront * brakeScale,
+    brakePedal * CAR.brakeFront * brakeScale,
+    brakePedal * CAR.brakeRear * brakeScale + (c.handbrake ? CAR.handbrakeRear : 0),
+    brakePedal * CAR.brakeRear * brakeScale + (c.handbrake ? CAR.handbrakeRear : 0),
   ];
 
   // ABS: ease off a wheel that is about to lock (part of the driver assists).
@@ -354,6 +367,7 @@ export function stepVehicle(
   // ---- Per-wheel tire forces ----
   const cosH = Math.cos(s.heading);
   const sinH = Math.sin(s.heading);
+  const gripScale = (tuning?.grip ?? 1) * (1 - Math.min(0.4, damage * 0.22));
   const omegaNext: [number, number, number, number] = [0, 0, 0, 0];
   const kappaArr = [0, 0, 0, 0];
   const alphaArr = [0, 0, 0, 0];
@@ -381,7 +395,7 @@ export function stepVehicle(
     // Surface grip under this wheel.
     const wx = s.x + cosH * px - sinH * py;
     const wy = s.y + sinH * px + cosH * py;
-    const mu = surfaceMuAt(wx, wy);
+    const mu = surfaceMuAt(wx, wy) * gripScale;
     muArr[i] = mu;
 
     const [fxw, fyw] = tireForce(fz[i], mu, kappa, alpha);

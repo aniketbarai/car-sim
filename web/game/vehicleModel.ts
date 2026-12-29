@@ -7,6 +7,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { CAR, type VehicleState } from "@/game/vehicle";
 import { type CameraMode } from "@/game/camera";
+import { type CarSetup } from "@/game/state";
 
 // "Corvette Stingray" by Harri3D, CC BY 4.0 (converted and simplified).
 const CAR_MODEL_URL = "/models/corvette.glb";
@@ -57,7 +58,13 @@ export interface CarView {
   /** Removes all dents (after a reset). */
   repair: () => void;
   setHeadlightBeam: (on: boolean) => void;
+  /** Paint, finish, rims, tint, headlight colour from the garage. */
+  applySetup: (setup: CarSetup) => void;
   dispose: () => void;
+}
+
+export interface CarViewOptions2 {
+  onReady?: () => void;
 }
 
 const CORNERS = [
@@ -70,7 +77,7 @@ const CORNERS = [
 const STATIC_FRONT = (CAR.mass * 9.81 * CAR.cgToRear) / CAR.wheelbase / 2;
 const STATIC_REAR = (CAR.mass * 9.81 * CAR.cgToFront) / CAR.wheelbase / 2;
 
-export function buildCarView(): CarView {
+export function buildCarView(opts: { onReady?: () => void } = {}): CarView {
   const group = new THREE.Group();
   group.name = "player-car";
   const bodyRoot = new THREE.Group();
@@ -315,9 +322,15 @@ export function buildCarView(): CarView {
       });
       void tailMeshes;
       void headMeshes;
+      // A setup picked while the GLB was still loading must land on the real model.
+      if (currentSetup) applySetup(currentSetup);
+      opts.onReady?.();
     },
     undefined,
-    (err) => console.error("Could not load the car model", err),
+    (err) => {
+      console.error("Could not load the car model", err);
+      opts.onReady?.();
+    },
   );
 
   function disposePlaceholder() {
@@ -462,8 +475,8 @@ export function buildCarView(): CarView {
   const update = (state: VehicleState, dt: number, opts: CarViewOptions) => {
     // Body attitude from the suspension, plus a lasting lean from damage.
     damageSmoothed += (opts.damage - damageSmoothed) * Math.min(1, dt * 4);
-    const roll = THREE.MathUtils.clamp(state.rollAcc * 0.0042, -0.07, 0.07);
-    const pitch = THREE.MathUtils.clamp(state.pitchAcc * 0.0028, -0.045, 0.045) + damageSmoothed * 0.03;
+    const roll = THREE.MathUtils.clamp(state.rollAcc * 0.0098, -0.085, 0.085);
+    const pitch = THREE.MathUtils.clamp(state.pitchAcc * 0.0046, -0.06, 0.06) + damageSmoothed * 0.03;
     bodyRoot.rotation.x += (roll - bodyRoot.rotation.x) * Math.min(1, dt * 9);
     bodyRoot.rotation.z += (pitch - bodyRoot.rotation.z) * Math.min(1, dt * 9);
 
@@ -515,9 +528,42 @@ export function buildCarView(): CarView {
     paint.clearcoat = 1 - d * 0.75;
   };
 
+  const beamColor = new THREE.Color(0xfff0cc);
+  let currentSetup: CarSetup | null = null;
+  const applySetup = (setup: CarSetup) => {
+    currentSetup = setup;
+    basePaint.set(setup.paint);
+    paint.color.copy(basePaint);
+    if (setup.finish === "matte") {
+      paint.metalness = 0.15;
+      paint.roughness = 0.62;
+      paint.clearcoat = 0.12;
+      paint.clearcoatRoughness = 0.6;
+    } else if (setup.finish === "gloss") {
+      paint.metalness = 0.42;
+      paint.roughness = 0.2;
+      paint.clearcoat = 1;
+      paint.clearcoatRoughness = 0.04;
+    } else {
+      paint.metalness = 0.78;
+      paint.roughness = 0.3;
+      paint.clearcoat = 1;
+      paint.clearcoatRoughness = 0.1;
+    }
+    paint.needsUpdate = true;
+    rimMat.color.set(setup.rims);
+    glassMat.opacity = 0.18 + setup.tint * 0.55;
+    glassMat.color.setRGB(0.06 + setup.tint * 0.05, 0.08 + setup.tint * 0.06, 0.1 + setup.tint * 0.07);
+    headMat.emissive.set(setup.lights);
+    headMat.color.set(setup.lights);
+    beamColor.set(setup.lights);
+    beams.forEach((b) => b.color.copy(beamColor));
+  };
+
   return {
     group,
     paint,
+    applySetup,
     update,
     setHeadlightBeam(on: boolean) {
       beams.forEach((b) => (b.visible = on));

@@ -15,7 +15,9 @@ export type InputAction =
   | "indicatorLeft"
   | "indicatorRight"
   | "headlights"
-  | "limiter";
+  | "limiter"
+  | "garage"
+  | "missions";
 
 export interface TouchState {
   steer: number; // -1..1
@@ -48,6 +50,8 @@ const KEY_ACTIONS: Record<string, InputAction> = {
   KeyX: "indicatorRight",
   KeyL: "headlights",
   KeyK: "limiter",
+  KeyV: "garage",
+  KeyN: "missions",
 };
 
 const BLOCK = new Set([

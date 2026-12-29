@@ -85,13 +85,15 @@ export class CameraDirector {
       // Sweep the camera in until it is clear of buildings and scenery.
       let reach = dist;
       while (reach > 2.6 && opts.blocked(px - this.forward.x * reach, -pz + this.forward.z * reach, 0.7)) reach -= 0.45;
+      // Lead the corner: the look point swings to the inside of the turn.
+      const lead = THREE.MathUtils.clamp(s.yawRate * 5, -5.5, 5.5) * Math.min(1, speed / 14);
       this.place(
         px - this.forward.x * reach,
         height + (reach < dist ? -(dist - reach) * 0.22 : 0),
         pz - this.forward.z * reach,
-        px + this.forward.x * 5.5,
+        px + this.forward.x * 5.5 - right.x * lead,
         1.15,
-        pz + this.forward.z * 5.5,
+        pz + this.forward.z * 5.5 - right.z * lead,
       );
       this.roll = THREE.MathUtils.clamp(-s.yawRate * 0.012 * Math.min(1, speed / 20), -0.035, 0.035);
       this.fov = 60 + Math.min(16, speed * 0.32);

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import { type Telemetry, useSettings } from "@/game/state";
 import { CAMERA_LABELS } from "@/game/camera";
+import { formatClock } from "@/game/missions";
 
 const RPM_MAX = 8000;
 const KMH_MAX = 260;
@@ -57,6 +58,25 @@ export default function Dashboard({ telemetry }: Props) {
       write("assists", t.tc ? "TC · ABS · ESC" : "ASSISTS OFF");
       write("damage", `${Math.round(t.damaged * 100)}%`);
       write("limiter", t.limiter ? "LIMITER" : "");
+      // Mission strip.
+      write("msName", t.missionName);
+      write("msObj", t.objective);
+      write("msClock", t.missionTime >= 0 ? formatClock(t.missionTime) : formatClock(t.missionElapsed));
+      write("msGates", t.gates);
+      write("msScore", t.score > 0 ? `${Math.round(t.score)} pts` : "");
+      const msBar = el("msBar");
+      if (msBar) {
+        const parts = t.gates ? t.gates.split("/").map((v) => parseFloat(v)) : [];
+        const frac =
+          parts.length === 2 && parts[1] > 0
+            ? parts[0] / parts[1]
+            : t.score > 0 && t.objective.includes("/")
+              ? Math.min(1, t.score / Math.max(1, parseFloat(t.objective.split("/")[1]) || 1))
+              : 0;
+        msBar.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(3)})`;
+      }
+      const strip = el("msStrip");
+      if (strip) strip.classList.toggle("armed", t.armed);
 
       setDash("rpmArc", t.rpm / RPM_MAX, 553, 415);
       setDash("speedArc", speed / KMH_MAX, 465, 349);
@@ -84,9 +104,9 @@ export default function Dashboard({ telemetry }: Props) {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [telemetry, units]);
+  }, [telemetry, units, settings.started, settings.hud]);
 
-  if (!settings.hud) return null;
+  if (!settings.hud || !settings.started) return null;
 
   const rpmTicks = Array.from({ length: 9 }, (_, i) => i);
   const kmhTicks = [0, 20, 40, 60, 80, 100, 120, 140, 160, 180, 200, 220, 240, 260];
@@ -120,6 +140,22 @@ export default function Dashboard({ telemetry }: Props) {
             TC · ABS · ESC
           </span>
           <span className="limiter-pill" ref={(el) => { refs.current.limiter = el; }} />
+        </div>
+      </div>
+
+      {/* Top centre: the active mission */}
+      <div className="hud hud-mission panel" ref={(el) => { refs.current.msStrip = el; }}>
+        <div className="ms-top">
+          <span className="ms-name" ref={(el) => { refs.current.msName = el; }}>Free roam</span>
+          <span className="ms-clock" ref={(el) => { refs.current.msClock = el; }}>0:00</span>
+        </div>
+        <div className="ms-obj" ref={(el) => { refs.current.msObj = el; }}>Explore the coast</div>
+        <div className="ms-progress">
+          <i ref={(el) => { refs.current.msBar = el; }} />
+        </div>
+        <div className="ms-meta">
+          <span ref={(el) => { refs.current.msGates = el; }} />
+          <span ref={(el) => { refs.current.msScore = el; }} />
         </div>
       </div>
 

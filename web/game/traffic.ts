@@ -57,6 +57,7 @@ export interface Looper {
   s: number;
   dir: 1 | -1;
   lane: number;
+  laneTarget: number;
   speed: number;
   cruise: number;
   color: number;
@@ -191,7 +192,10 @@ export function createTraffic(carCount = 34, peopleCount = 430) {
       path: 0,
       s: (i / ringCount) * RING.length + rand() * 40,
       dir,
-      lane: 4.1,
+      // Left-hand traffic: the slow lane sits near the centre line, overtaking happens in
+      // the outer lane of the same carriageway, so nobody ever meets oncoming traffic.
+      lane: 1.75,
+      laneTarget: 1.75,
       speed: 0,
       cruise: 17 + rand() * 9,
       color: Math.floor(rand() * PAINTS),
@@ -208,6 +212,7 @@ export function createTraffic(carCount = 34, peopleCount = 430) {
       s: (i / 3) * ROUNDABOUT_PATH.length,
       dir: -1,
       lane: -4.6,
+      laneTarget: -4.6,
       speed: 0,
       cruise: 7,
       color: Math.floor(rand() * PAINTS),
@@ -256,6 +261,12 @@ function placeLooper(loopers: Looper[]) {
   }
 }
 
+// Speed we can hold and still stop inside the gap (6 m/s^2), plus the leader's own pace.
+function followingSpeed(gap: number, leaderSpeed: number, cruise: number): number {
+  if (gap <= 0.2) return 0;
+  return Math.min(cruise, Math.sqrt(2 * 6 * gap) + leaderSpeed * 0.9);
+}
+
 // Smooth speed controller shared by the looping traffic.
 function approachSpeed(speed: number, desired: number, dt: number, accel = 2.6, brake = 7) {
   const delta = desired - speed;
@@ -286,9 +297,9 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
         }
       }
     };
-    look(player.x, player.y, 2.3, playerSpeed * Math.max(0, pf.x * fx + pf.y * fy));
+    look(player.x, player.y, 5.4, playerSpeed * Math.max(0, pf.x * fx + pf.y * fy));
     // After a long wait, ignore other traffic so a junction cannot lock up for good.
-    if (c.waiting < 9) for (const o of world.cars) if (o !== c) look(o.x, o.y, 2.2, o.speed);
+    if (c.waiting < 9) for (const o of world.cars) if (o !== c) look(o.x, o.y, 5.4, o.speed);
     const blocked = gap < 26;
 
     if (!c.turning) {
@@ -298,8 +309,8 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
       const light = lightAt(b.x, b.y, Math.abs(d.x) > 0.5 ? 0 : 1, world.time);
       // Too close to stop comfortably on amber: carry on.
       if (light === "red" || (light === "amber" && toLine > c.speed * c.speed * 0.12)) {
-        if (toLine + 2 < gap) {
-          gap = toLine + 2;
+        if (toLine - 1 < gap) {
+          gap = toLine - 1;
           leaderSpeed = 0;
         }
       }
@@ -317,9 +328,8 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
     c.stunned = Math.max(0, c.stunned - dt);
     const cruise = c.turning ? 6.5 : c.cruise;
     // Desired speed: cruise, or whatever keeps a comfortable gap to the leader.
-    const safe = c.stunned > 0 ? 0 : Math.min(cruise, Math.max(0, (gap - 2.6) * 0.85 + leaderSpeed * 0.75));
-    const desired = gap < 2.6 ? 0 : safe;
-    c.speed = Math.max(0, approachSpeed(c.speed, desired, dt, 2.4, 7.5));
+    const desired = c.stunned > 0 ? 0 : followingSpeed(gap, leaderSpeed, cruise);
+    c.speed = Math.max(0, approachSpeed(c.speed, desired, dt, 2.4, 8.5));
     c.waiting = blocked && c.speed < 0.3 ? c.waiting + dt : c.speed > 2 ? 0 : c.waiting;
     c.s += c.speed * dt;
 
@@ -355,8 +365,8 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
       if (ox * tx + oy * ty < 0.5) continue;
       const ahead = (o.x - l.x) * tx + (o.y - l.y) * ty;
       const side = -(o.x - l.x) * ty + (o.y - l.y) * tx;
-      if (ahead > 0 && ahead < 45 && Math.abs(side) < 4.2) {
-        const g = ahead - 4.1;
+      if (ahead > 0 && ahead < 45 && Math.abs(side) < 3.0) {
+        const g = ahead - 5.8;
         if (g < gap) {
           gap = g;
           leaderSpeed = o.speed;
@@ -368,7 +378,7 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
       const ahead = (player.x - l.x) * tx + (player.y - l.y) * ty;
       const side = -(player.x - l.x) * ty + (player.y - l.y) * tx;
       if (ahead > 0 && ahead < 40 && Math.abs(side) < 3.2) {
-        const g = ahead - 2.6;
+        const g = ahead - 5.8;
         if (g < gap) {
           gap = g;
           leaderSpeed = playerSpeed * Math.max(0, pf.x * tx + pf.y * ty);
@@ -376,8 +386,30 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
       }
     }
     l.stunned = Math.max(0, l.stunned - dt);
-    const safe = l.stunned > 0 ? 0 : Math.min(l.cruise, Math.max(0, (gap - 4) * 0.9 + leaderSpeed * 0.85));
-    l.speed = Math.max(0, approachSpeed(l.speed, gap < 3 ? 0 : safe, dt, 3.2, 6.5));
+
+    // Pull out to overtake when the car ahead is slower, if the outer lane is clear.
+    if (l.path === 0) {
+      const committed = Math.abs(l.laneTarget - 1.75) > 0.05;
+      if (!committed && gap < 18 && leaderSpeed < l.cruise - 1.5) {
+        let clear = true;
+        for (const o of world.loopers) {
+          if (o === l || o.path !== l.path || o.dir !== l.dir) continue;
+          const ahead = (o.x - l.x) * tx + (o.y - l.y) * ty;
+          const side = -(o.x - l.x) * ty + (o.y - l.y) * tx;
+          if (ahead > -9 && ahead < 30 && side > 1.2) {
+            clear = false;
+            break;
+          }
+        }
+        if (clear) l.laneTarget = 5.35;
+      } else if (committed && gap > 32) {
+        l.laneTarget = 1.75;
+      }
+      l.lane += (l.laneTarget - l.lane) * Math.min(1, dt * 1.7);
+    }
+
+    const desired = l.stunned > 0 ? 0 : followingSpeed(gap, leaderSpeed, l.cruise);
+    l.speed = Math.max(0, approachSpeed(l.speed, desired, dt, 3.2, 8.5));
     l.s += l.speed * dt * l.dir;
     // Keep s within one lap so the maths never drifts.
     if (l.s > path.length || l.s < 0) l.s = ((l.s % path.length) + path.length) % path.length;
