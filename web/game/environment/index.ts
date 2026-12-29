@@ -143,7 +143,6 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
       sky.sun.position.copy(focusSnapped).addScaledVector(sunDir, 300);
       sky.sun.target.updateMatrixWorld();
 
-      sky.material.uniforms.uTime.value = time;
       water.update(dt);
       props.updateSignals(time);
       props.setNight(preset.lamps);
