@@ -29,8 +29,9 @@ export function buildMovers(world: Traffic, quality: Quality): Movers {
   const roof = profile([[-0.88, 1.52], [0.36, 1.5], [0.2, 1.58], [-0.75, 1.6]], 1.48);
 
   const n = world.cars.length + world.loopers.length;
-  const bodies = instances(group, body, std({ roughness: 0.35, metalness: 0.35 }), n);
-  const roofs = instances(group, roof, std({ roughness: 0.35, metalness: 0.35 }), n);
+  const paintMat = () => new THREE.MeshPhysicalMaterial({ roughness: 0.32, metalness: 0.2, clearcoat: 0.8, clearcoatRoughness: 0.12 });
+  const bodies = instances(group, body, paintMat(), n);
+  const roofs = instances(group, roof, paintMat(), n);
   const glass = instances(group, cabin, std({ color: 0x1b2a38, roughness: 0.1, metalness: 0.7 }), n);
   const tyres = instances(group, new THREE.CylinderGeometry(0.33, 0.33, 1.84, 14).rotateX(Math.PI / 2), std({ color: 0x121212 }), n * 2);
   const hubs = instances(group, new THREE.CylinderGeometry(0.19, 0.19, 1.86, 10).rotateX(Math.PI / 2), std({ color: 0xbcc2c9, metalness: 0.8, roughness: 0.3 }), n * 2);
@@ -53,12 +54,12 @@ export function buildMovers(world: Traffic, quality: Quality): Movers {
 
   // ---- pedestrians ----
   const m = world.people.length;
-  const cloth = std({});
-  const skin = std({});
+  const cloth = std({ roughness: 0.93 });
+  const skin = std({ roughness: 0.5 });
   const torso = instances(group, new THREE.CapsuleGeometry(0.2, 0.42, 3, 8).scale(0.8, 1, 1.15).translate(0, 1.18, 0), cloth, m);
   const head = instances(group, new THREE.SphereGeometry(0.14, 10, 8).translate(0, 1.7, 0), skin, m);
   const hair = instances(group, new THREE.SphereGeometry(0.148, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(-0.015, 1.72, 0), std({ color: 0x15100c }), m);
-  const legs = instances(group, new THREE.CapsuleGeometry(0.085, 0.68, 2, 6).translate(0, -0.42, 0), std({}), m * 2);
+  const legs = instances(group, new THREE.CapsuleGeometry(0.085, 0.68, 2, 6).translate(0, -0.42, 0), cloth, m * 2);
   const arms = instances(group, new THREE.CapsuleGeometry(0.06, 0.52, 2, 6).translate(0, -0.3, 0), skin, m * 2);
   const shirts = [0xc0392b, 0x2471a3, 0xf4f1e8, 0x229954, 0x7d3c98, 0xd68910, 0x34495e, 0xe67e9a].map((c) => new THREE.Color(c));
   const skins = [0xc68b64, 0xa5714e, 0xe0ac86, 0x8a5a3c].map((c) => new THREE.Color(c));

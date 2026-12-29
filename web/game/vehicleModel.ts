@@ -11,6 +11,29 @@ import { type CameraMode } from "@/game/camera";
 // "Corvette Stingray" by Harri3D, CC BY 4.0 (converted and simplified).
 const CAR_MODEL_URL = "/models/corvette.glb";
 
+// Panel seams, a shoulder line, a grille and side vents, drawn from the shell's position in
+// normalised [0,1] coordinates (x forward, y up, z across the car). The GLB has no UVs, so this
+// is the only way to carve these details without re-modelling the car.
+const PANEL_GLSL = /* glsl */ `
+  float seam(float v, float at, float w) {
+    return 1.0 - smoothstep(0.0, w, abs(v - at));
+  }
+  float panelShade(vec3 p) {
+    float side = smoothstep(0.28, 0.42, abs(p.z - 0.5));
+    float seams = seam(p.x, 0.42, 0.0035) + seam(p.x, 0.68, 0.0035) + seam(p.x, 0.12, 0.0035);
+    seams *= side * step(0.2, p.y) * step(p.y, 0.72);
+    float shoulder = seam(p.y, 0.46, 0.005) * side;
+    // Front grille: horizontal slats in a band across the nose.
+    float grille = smoothstep(0.86, 0.9, p.x) * step(0.3, p.y) * step(p.y, 0.5) * (1.0 - smoothstep(0.3, 0.42, abs(p.z - 0.5)));
+    grille *= step(0.5, fract(p.y * 46.0));
+    // Side vents behind the door: vertical slats.
+    float vents = smoothstep(0.22, 0.26, p.x) * (1.0 - smoothstep(0.36, 0.4, p.x)) * step(0.4, p.y) * step(p.y, 0.56) * side;
+    vents *= step(0.5, fract(p.x * 70.0));
+    float k = 1.0 - 0.45 * clamp(seams + shoulder, 0.0, 1.0) - 0.5 * clamp(grille, 0.0, 1.0) - 0.4 * clamp(vents, 0.0, 1.0);
+    return k;
+  }
+`;
+
 export interface CarViewOptions {
   cameraMode: CameraMode;
   brake: number;
@@ -266,6 +289,7 @@ export function buildCarView(): CarView {
       if (body) bodyRoot.add(body);
       else bodyRoot.add(gltf.scene);
       collectDentables(body ?? gltf.scene);
+      applyPanelDetail();
 
       (["FL", "FR", "RL", "RR"] as const).forEach((id, i) => {
         const wheel = gltf.scene.getObjectByName(`wheel_${id}`);
@@ -334,6 +358,37 @@ export function buildCarView(): CarView {
       });
     });
   }
+
+  // Normalised coordinates for the panel detail come from the shell's bounds.
+  const panelMin = new THREE.Vector3();
+  const panelSize = new THREE.Vector3(1, 1, 1);
+  function applyPanelDetail() {
+    if (dentables.length === 0) return;
+    const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+    const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+    for (const d of dentables) {
+      for (let i = 0; i < d.base.length; i += 3) {
+        min.set(Math.min(min.x, d.base[i]), Math.min(min.y, d.base[i + 1]), Math.min(min.z, d.base[i + 2]));
+        max.set(Math.max(max.x, d.base[i]), Math.max(max.y, d.base[i + 1]), Math.max(max.z, d.base[i + 2]));
+      }
+    }
+    panelMin.copy(min);
+    panelSize.set(Math.max(1e-3, max.x - min.x), Math.max(1e-3, max.y - min.y), Math.max(1e-3, max.z - min.z));
+  }
+  paint.onBeforeCompile = (shader) => {
+    shader.uniforms.uPanelMin = { value: panelMin };
+    shader.uniforms.uPanelSize = { value: panelSize };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vObjPos;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvObjPos = position;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec3 vObjPos;\nuniform vec3 uPanelMin;\nuniform vec3 uPanelSize;\n${PANEL_GLSL}`)
+      .replace(
+        "#include <color_fragment>",
+        "#include <color_fragment>\n diffuseColor.rgb *= panelShade((vObjPos - uPanelMin) / uPanelSize);",
+      );
+  };
+  paint.customProgramCacheKey = () => "panel-detail-v1";
 
   const dent = (where: THREE.Vector2, amount: number) => {
     if (dentables.length === 0 || amount <= 0) return;
