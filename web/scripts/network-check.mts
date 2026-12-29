@@ -42,3 +42,27 @@ check(dangling === 0, `dangling lane ends: ${dangling}`);
 
 console.log(failures === 0 ? "network: all checks passed" : `network: ${failures} check(s) failed`);
 process.exitCode = failures === 0 ? 0 : 1;
+
+// Phase 2: buildings packed into the blocks.
+const { buildLots } = await import("../game/city/lots.ts");
+const { lots: packed, malls } = buildLots(net);
+const lots = [...packed, ...malls];
+const inBlock = (bl: { x0: number; y0: number; x1: number; y1: number }, l: { x0: number; y0: number; x1: number; y1: number }) =>
+  l.x0 >= bl.x0 && l.x1 <= bl.x1 && l.y0 >= bl.y0 && l.y1 <= bl.y1;
+const overlap = (p: { x0: number; y0: number; x1: number; y1: number }, q: { x0: number; y0: number; x1: number; y1: number }) =>
+  p.x0 < q.x1 && q.x0 < p.x1 && p.y0 < q.y1 && q.y0 < p.y1;
+let outside = 0;
+for (const l of lots) if (!net.blocks.some((bl) => inBlock(bl, l))) outside++;
+let overlaps = 0;
+for (let i = 0; i < lots.length; i++)
+  for (let j = i + 1; j < lots.length; j++) if (overlap(lots[i], lots[j])) overlaps++;
+check(lots.length > 150, `buildings on the network: ${lots.length}`);
+check(outside === 0, `buildings outside their block: ${outside}`);
+check(overlaps === 0, `overlapping buildings: ${overlaps}`);
+check(lots.every((l) => l.height > 0 && l.x1 > l.x0 && l.y1 > l.y0), "every building has positive size and height");
+check(malls.length === 2 && malls.every((m) => m.style === 2), "two malls");
+check(
+  malls.every((m) => !packed.some((l) => overlap(l, m))),
+  "no ordinary lot sits under a mall",
+);
+if (failures > 0) process.exitCode = 1;
