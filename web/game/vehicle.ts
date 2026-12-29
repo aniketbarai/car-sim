@@ -37,6 +37,7 @@ export const CAR = {
   rollingCoef: 0.012,
 
   gearRatios: [3.4, 2.2, 1.6, 1.25, 1.0, 0.82],
+  reverseRatio: 3.2,
   finalDrive: 3.6,
   driveEfficiency: 0.9,
   idleRpm: 900,
@@ -51,10 +52,10 @@ export const CAR = {
 
   brakeFront: 2200, // N m per front wheel at full pedal
   brakeRear: 1300, // N m per rear wheel at full pedal
-  handbrakeRear: 1500, // extra N m per rear wheel
+  handbrakeRear: 2600, // extra N m per rear wheel
 
   maxSteer: 0.6, // rad, lock at standstill
-  steerRate: 2.2, // rad/s, road-wheel angle rate
+  steerRate: 3.5, // rad/s, road-wheel angle rate
 } as const;
 
 export type Wheel = 0 | 1 | 2 | 3; // FL, FR, RL, RR
@@ -80,7 +81,12 @@ export interface VehicleState {
   yawRate: number; // rad/s
   steer: number; // road-wheel angle at the wheel centre (rad)
   omega: [number, number, number, number]; // wheel spin rates (rad/s)
-  gear: number; // 1..6
+  gear: number; // -1 reverse, 1..6 forward
+  // Body motion on the suspension: accelerations as the springs have settled so far.
+  pitchAcc: number;
+  pitchVel: number;
+  rollAcc: number;
+  rollVel: number;
   rpm: number; // engine speed
   shiftTimer: number; // s remaining in a torque cut
   ax: number; // longitudinal acceleration from tire forces (m/s^2)
@@ -100,6 +106,7 @@ export interface Controls {
   autoShift: boolean;
   tractionControl: boolean; // cuts drive torque when the driven wheels slip
   shift: -1 | 0 | 1; // one-shot manual gear request
+  reverse?: boolean; // engaged once the car is almost stopped
 }
 
 export function createState(x = 0, y = 0, heading = 0): VehicleState {
@@ -113,6 +120,10 @@ export function createState(x = 0, y = 0, heading = 0): VehicleState {
     steer: 0,
     omega: [0, 0, 0, 0],
     gear: 1,
+    pitchAcc: 0,
+    pitchVel: 0,
+    rollAcc: 0,
+    rollVel: 0,
     rpm: CAR.idleRpm,
     shiftTimer: 0,
     ax: 0,
@@ -159,9 +170,19 @@ function ackermann(delta: number, wheelY: number): number {
   return Math.atan((CAR.wheelbase * t) / (CAR.wheelbase - wheelY * t));
 }
 
-// Speed-sensitive steering lock. Less lock at speed keeps the tires inside their grip.
+// Speed-sensitive steering lock: the angle that corners at about the tyres' limit at this
+// speed, plus a little for the slip angle, and never more than the rack allows.
 export function steerLock(speed: number): number {
-  return 0.03 + (CAR.maxSteer - 0.03) / (1 + Math.pow(speed / 5, 2));
+  const gripLimit = Math.atan((CAR.wheelbase * 0.95 * G) / Math.max(speed * speed, 1));
+  return Math.min(CAR.maxSteer, gripLimit * 0.92 + 0.022);
+}
+
+// Turns on/off keys into hand movements: quick at parking speed, calmer when fast,
+// and quicker back to centre or into opposite lock than away from centre.
+export function steerRamp(current: number, target: number, speed: number, dt: number): number {
+  const returning = target === 0 || target * current < 0;
+  const rate = (returning ? 7 : 2.2 + 2.3 / (1 + speed / 15)) * dt;
+  return current + Math.max(-rate, Math.min(rate, target - current));
 }
 
 function engineTorque(rpm: number): number {
@@ -180,7 +201,7 @@ function engineTorque(rpm: number): number {
 const RPM_PER_RADS = (60 / (2 * Math.PI));
 
 export function gearRpm(omegaRear: number, gear: number): number {
-  return Math.abs(omegaRear) * CAR.gearRatios[gear - 1] * CAR.finalDrive * RPM_PER_RADS;
+  return Math.abs(omegaRear) * (gear < 0 ? CAR.reverseRatio : CAR.gearRatios[gear - 1]) * CAR.finalDrive * RPM_PER_RADS;
 }
 
 export function stepVehicle(
@@ -220,7 +241,13 @@ export function stepVehicle(
 
   const rpm = rpmEngine;
 
-  if (c.autoShift) {
+  const nearlyStopped = speed < 1;
+  if (c.reverse && gear > 0 && nearlyStopped) gear = -1;
+  else if (!c.reverse && gear < 0 && nearlyStopped) gear = 1;
+
+  if (gear < 0) {
+    // No shifting in reverse.
+  } else if (c.autoShift) {
     if (shiftTimer <= 0 && gear < 6 && rpm > CAR.shiftUpRpm && c.throttle > 0.05) {
       gear += 1;
       shiftTimer = CAR.shiftTime;
@@ -236,12 +263,13 @@ export function stepVehicle(
     }
   }
 
-  const ratio = CAR.gearRatios[gear - 1] * CAR.finalDrive;
+  const ratio = (gear < 0 ? -CAR.reverseRatio : CAR.gearRatios[gear - 1]) * CAR.finalDrive;
 
   // Engine torque at the crank (engine braking when off throttle).
   let engine = 0;
   if (shiftTimer <= 0 && rpm < CAR.redlineRpm) {
-    engine = c.throttle * engineTorque(rpm);
+    // Reverse is limited to a sensible parking speed.
+    engine = c.throttle * engineTorque(rpm) * (gear < 0 && speed > 9 ? 0 : 1);
   }
   engine -= (1 - c.throttle) * (10 + 0.01 * rpm) * (rpm > CAR.idleRpm ? 1 : 0);
   // Torque at the rear wheels (split evenly between the two driven wheels).
@@ -269,9 +297,17 @@ export function stepVehicle(
 
   // ---- Vertical loads (static split + load transfer + aero) ----
   const aeroDown = 0.5 * RHO_AIR * CAR.clA * speed * speed;
-  const fzFrontAxle = (m * G * b) / L - (m * s.ax * h) / L + aeroDown * 0.45;
-  const fzRearAxle = (m * G * a) / L + (m * s.ax * h) / L + aeroDown * 0.55;
-  const latTransfer = (m * s.ay * h) / tw; // total lateral load transfer
+  // The body pitches and rolls on damped springs, so weight moves over a fraction of a second.
+  const spring = (pos: number, vel: number, target: number): [number, number] => {
+    const w = 11; // natural frequency, rad/s
+    const nextVel = vel + (w * w * (target - pos) - 2 * 0.65 * w * vel) * dt;
+    return [pos + nextVel * dt, nextVel];
+  };
+  const [pitchAcc, pitchVel] = spring(s.pitchAcc, s.pitchVel, s.ax);
+  const [rollAcc, rollVel] = spring(s.rollAcc, s.rollVel, s.ay);
+  const fzFrontAxle = (m * G * b) / L - (m * pitchAcc * h) / L + aeroDown * 0.45;
+  const fzRearAxle = (m * G * a) / L + (m * pitchAcc * h) / L + aeroDown * 0.55;
+  const latTransfer = (m * rollAcc * h) / tw; // total lateral load transfer
   const rollFront = 0.55;
   const dFront = latTransfer * rollFront;
   const dRear = latTransfer * (1 - rollFront);
@@ -290,6 +326,14 @@ export function stepVehicle(
     c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
     c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
   ];
+
+  // ABS: ease off a wheel that is about to lock (part of the driver assists).
+  if (c.tractionControl && speed > 3 && s.gear > 0) {
+    for (let i = 0; i < 4; i++) {
+      if (c.handbrake && i > 1) continue;
+      if (s.slipRatio[i] < -0.12) brakeTorque[i] *= Math.max(0.3, 1 + (s.slipRatio[i] + 0.12) * 6);
+    }
+  }
 
   // ---- Per-wheel tire forces ----
   const cosH = Math.cos(s.heading);
@@ -314,7 +358,9 @@ export function stepVehicle(
     const vyw = -vpx * sd + vpy * cd;
 
     const kappa = (s.omega[i] * R - vxw) / Math.max(Math.abs(vxw), 1.0);
-    const alpha = Math.atan2(vyw, Math.max(Math.abs(vxw), 0.5));
+    const alphaNow = Math.atan2(vyw, Math.max(Math.abs(vxw), 0.5));
+    // Tyres need some rolling distance to build up cornering force (relaxation length).
+    const alpha = s.slipAngle[i] + (alphaNow - s.slipAngle[i]) * Math.min(1, (Math.max(Math.abs(vxw), 6) * dt) / 0.25);
 
     // Surface grip under this wheel.
     const wx = s.x + cosH * px - sinH * py;
@@ -364,9 +410,24 @@ export function stepVehicle(
   const dvy = ayForce - s.vx * s.yawRate;
   const dr = sumMoment / CAR.yawInertia;
 
+  // Stability control: resist yaw well beyond what the steering asks for.
+  let escMoment = 0;
+  if (c.tractionControl && !c.handbrake && s.vx > 6) {
+    const limit = (0.95 * G * Math.min(...muArr)) / s.vx;
+    const wanted = Math.max(-limit, Math.min(limit, (s.vx * Math.tan(steer)) / L));
+    const excess = s.yawRate - wanted;
+    if (Math.abs(excess) > 0.12) escMoment = Math.max(-5000, Math.min(5000, -(excess - Math.sign(excess) * 0.12) * 9000));
+  }
+
+  // It also catches a slide: turn the nose back towards where the car is travelling.
+  if (c.tractionControl && !c.handbrake && s.vx > 6) {
+    const beta = Math.atan2(s.vy, s.vx);
+    if (Math.abs(beta) > 0.08) escMoment += (beta - Math.sign(beta) * 0.08) * 22000;
+  }
+
   let nvx = s.vx + dvx * dt;
   let nvy = s.vy + dvy * dt;
-  let nyaw = s.yawRate + dr * dt;
+  let nyaw = s.yawRate + (dr + escMoment / CAR.yawInertia) * dt;
 
   // Come to rest cleanly when nearly stopped and braking.
   if (speed < 0.05 && c.throttle < 0.01 && c.brake > 0.05) {
@@ -396,6 +457,10 @@ export function stepVehicle(
     steer,
     omega: omegaNext,
     gear,
+    pitchAcc,
+    pitchVel,
+    rollAcc,
+    rollVel,
     rpm,
     shiftTimer,
     ax: axForce,

@@ -1,7 +1,7 @@
-# car-sim — browser driving game
+# car-sim — open-city driving game
 
-The site is a single browser game, **Coastline Loop**, built with Next.js and three.js.
-It deploys to Vercel as-is.
+The site is a free-roam city driving game built with Next.js and three.js, with traffic (keeping
+left), traffic lights and pedestrians. It deploys to Vercel as-is.
 
 ## Run locally
 ```bash
@@ -11,9 +11,13 @@ npm run dev      # http://localhost:3000
 
 ## Layout
 - `app/page.tsx` — the game page (the homepage)
-- `components/DrivingGame.tsx` — rendering, input, HUD, camera, sound, lap timing
-- `game/vehicle.ts` — four-wheel vehicle dynamics (tyres, load transfer, drivetrain, brakes)
-- `game/track.ts` — the track geometry, surface grip (asphalt / kerb / grass), minimap bounds
+- `components/DrivingGame.tsx` — game loop, input, HUD, camera, sound
+- `game/vehicle.ts` — four-wheel vehicle dynamics
+- `game/city.ts` — street grid, buildings, surface grip, static collisions
+- `game/traffic.ts` — traffic, traffic lights, pedestrians, car-to-car collisions
+- `game/cityScene.ts` — city, traffic and people rendering
+- `game/sound.ts` — synthesised engine, tyres, wind, road, traffic, horn and crashes
+- `game/carModel.ts` — the player's car model
 
 ## Physics model
 - Per-wheel vertical load: static split, longitudinal and lateral load transfer, aero downforce.
@@ -22,13 +26,16 @@ npm run dev      # http://localhost:3000
 - Wheel spin dynamics: drive torque, brake torque and tyre reaction, so wheelspin and wheel
   lock come from the tyre model.
 - Drivetrain: engine torque curve, six gears, automatic or manual, rev limiter, shift torque cut,
-  engine braking, optional traction control.
+  engine braking, reverse.
+- Suspension pitch and roll delay the load transfer; tyres have a relaxation length.
+- Optional driver assists: traction control, ABS and stability control.
+- Rigid-body collisions with buildings, poles, trees and traffic.
 - Ackermann steering with speed-sensitive lock.
 - Aero drag, rolling resistance, per-wheel surface grip.
 
 ## Controls
-W/↑ throttle · S/↓ brake · A/D or ←/→ steer · Space handbrake · Q/E manual shift ·
-G gearbox auto/manual · T traction control · C camera · M sound · R reset · P/Esc pause.
+W/↑ throttle · S/↓ brake, hold when stopped to reverse · A/D or ←/→ steer · Space handbrake · H horn · Q/E manual shift ·
+G gearbox auto/manual · T assists · C camera · M sound · R reset · P/Esc pause.
 Gamepad: left stick steer, RT throttle, LT brake, A handbrake, LB/RB shift, Y reset, B camera.
 
 ## Deploy

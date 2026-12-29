@@ -21,9 +21,9 @@ and a web layer for distribution and services.
 | Animation        | Control Rig + Motion Matching **(for the driver/character, not the car)** |
 | 3D assets        | Blender (custom) + Fab / Unreal Marketplace         |
 | Build/CI         | GitHub Actions → build, sign, package               |
-| Web layer        | Vercel (Next.js, `web/`) — the browser game       |
+| Web layer        | Vercel (Next.js, `web/`) — the open-city browser game       |
 | Distribution     | itch.io (chosen); Steam deferred                    |
-| Backend services | None yet (the browser game runs client-side)       |
+| Backend services | None yet (the open-city browser game runs client-side)       |
 
 ## Repo layout (planned)
 
@@ -42,6 +42,6 @@ car-sim/
    (C++ desktop + Game development with C++ workload).
 2. Create the C++ project from the "Vehicle" / "Blank" template.
 3. Enable **Chaos Vehicles** and **Control Rig** plugins.
-4. Run the browser game under `web/` (`npm install && npm run dev`) or deploy it to Vercel.
+4. Run the open-city browser game under `web/` (`npm install && npm run dev`) or deploy it to Vercel.
 
 See `docs/ARCHITECTURE.md` for the full design and locked decisions. Web layer: see `web/README.md`.
