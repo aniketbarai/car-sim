@@ -6,6 +6,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { type TimeOfDay } from "./sky";
 import { type Quality } from "./types";
 
@@ -98,6 +99,11 @@ export function createColorGrade(renderer: THREE.WebGLRenderer, quality: Quality
   const composer = new EffectComposer(renderer, target);
   const scenePass = new RenderPass(new THREE.Scene(), new THREE.PerspectiveCamera());
   composer.addPass(scenePass);
+  // Bloom on the linear HDR frame: only what is brighter than the threshold (sun glints, headlamps,
+  // tail lamps, the sun disc in the sky) glows. Off on low quality.
+  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.32, 0.55, 1.0);
+  bloom.enabled = quality !== "low";
+  composer.addPass(bloom);
   const grade = new ShaderPass(GradeShader);
   composer.addPass(grade);
   composer.addPass(new OutputPass());
@@ -121,8 +127,10 @@ export function createColorGrade(renderer: THREE.WebGLRenderer, quality: Quality
     resize(w, h) {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
+      bloom.setSize(w * renderer.getPixelRatio(), h * renderer.getPixelRatio());
     },
     setQuality(q) {
+      bloom.enabled = q !== "low";
       // The composer's two buffers are clones, so both need the new sample count.
       for (const rt of [composer.renderTarget1, composer.renderTarget2]) {
         rt.samples = samples(q);

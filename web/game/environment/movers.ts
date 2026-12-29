@@ -1,7 +1,8 @@
 // Instanced rendering for AI traffic and pedestrians.
 import * as THREE from "three";
 import { type Traffic } from "@/game/traffic";
-import { instances, setAt, std } from "./common";
+import { ROADS, ROAD_HALF } from "@/game/world";
+import { addMerged, instances, setAt, std } from "./common";
 import { type Quality } from "./types";
 
 export interface Movers {
@@ -29,8 +30,9 @@ export function buildMovers(world: Traffic, quality: Quality): Movers {
   const roof = profile([[-0.88, 1.52], [0.36, 1.5], [0.2, 1.58], [-0.75, 1.6]], 1.48);
 
   const n = world.cars.length + world.loopers.length;
-  const bodies = instances(group, body, std({ roughness: 0.35, metalness: 0.35 }), n);
-  const roofs = instances(group, roof, std({ roughness: 0.35, metalness: 0.35 }), n);
+  const paintMat = () => new THREE.MeshPhysicalMaterial({ roughness: 0.32, metalness: 0.2, clearcoat: 0.8, clearcoatRoughness: 0.12 });
+  const bodies = instances(group, body, paintMat(), n);
+  const roofs = instances(group, roof, paintMat(), n);
   const glass = instances(group, cabin, std({ color: 0x1b2a38, roughness: 0.1, metalness: 0.7 }), n);
   const tyres = instances(group, new THREE.CylinderGeometry(0.33, 0.33, 1.84, 14).rotateX(Math.PI / 2), std({ color: 0x121212 }), n * 2);
   const hubs = instances(group, new THREE.CylinderGeometry(0.19, 0.19, 1.86, 10).rotateX(Math.PI / 2), std({ color: 0xbcc2c9, metalness: 0.8, roughness: 0.3 }), n * 2);
@@ -53,12 +55,12 @@ export function buildMovers(world: Traffic, quality: Quality): Movers {
 
   // ---- pedestrians ----
   const m = world.people.length;
-  const cloth = std({});
-  const skin = std({});
+  const cloth = std({ roughness: 0.93 });
+  const skin = std({ roughness: 0.5 });
   const torso = instances(group, new THREE.CapsuleGeometry(0.2, 0.42, 3, 8).scale(0.8, 1, 1.15).translate(0, 1.18, 0), cloth, m);
   const head = instances(group, new THREE.SphereGeometry(0.14, 10, 8).translate(0, 1.7, 0), skin, m);
   const hair = instances(group, new THREE.SphereGeometry(0.148, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(-0.015, 1.72, 0), std({ color: 0x15100c }), m);
-  const legs = instances(group, new THREE.CapsuleGeometry(0.085, 0.68, 2, 6).translate(0, -0.42, 0), std({}), m * 2);
+  const legs = instances(group, new THREE.CapsuleGeometry(0.085, 0.68, 2, 6).translate(0, -0.42, 0), cloth, m * 2);
   const arms = instances(group, new THREE.CapsuleGeometry(0.06, 0.52, 2, 6).translate(0, -0.3, 0), skin, m * 2);
   const shirts = [0xc0392b, 0x2471a3, 0xf4f1e8, 0x229954, 0x7d3c98, 0xd68910, 0x34495e, 0xe67e9a].map((c) => new THREE.Color(c));
   const skins = [0xc68b64, 0xa5714e, 0xe0ac86, 0x8a5a3c].map((c) => new THREE.Color(c));
@@ -71,6 +73,60 @@ export function buildMovers(world: Traffic, quality: Quality): Movers {
       legs.setColorAt(i * 2 + k, trousers[(i >> 2) % 4]);
     }
   });
+
+  // ---- police: patrol cars and officers on the pavement at four junctions ----
+  const policeWhite = std({ color: 0xf2f2ee, roughness: 0.4 });
+  const policeBlue = std({ color: 0x1d3f8f, roughness: 0.5 });
+  const policeGlass = std({ color: 0x1b2a38, roughness: 0.1, metalness: 0.6 });
+  const navy = std({ color: 0x1c2740, roughness: 0.9 });
+  const uniformSkin = std({ color: 0xc68b64, roughness: 0.55 });
+  const lightRed = new THREE.MeshBasicMaterial({ color: 0xff2a1a, toneMapped: false });
+  const lightBlue = new THREE.MeshBasicMaterial({ color: 0x2a7bff, toneMapped: false });
+  const carParts: THREE.BufferGeometry[] = [];
+  const carStripes: THREE.BufferGeometry[] = [];
+  const carGlass: THREE.BufferGeometry[] = [];
+  const bars: THREE.BufferGeometry[] = [];
+  const barsBlue: THREE.BufferGeometry[] = [];
+  const officerParts: THREE.BufferGeometry[] = [];
+  const officerSkin: THREE.BufferGeometry[] = [];
+  const junctions: [number, number][] = [
+    [2, 2],
+    [4, 2],
+    [3, 4],
+    [1, 5],
+  ];
+  for (const [i, j] of junctions) {
+    const jx = ROADS[i];
+    const jy = ROADS[j];
+    for (const [sx, sy] of [[1, 1], [-1, -1]] as const) {
+      // Patrol car parked on the pavement corner, facing along the road.
+      const cx = jx + sx * (ROAD_HALF + 2.6);
+      const cz = -(jy + sy * (ROAD_HALF + 2.4));
+      carParts.push(new THREE.BoxGeometry(4.4, 0.9, 1.9).translate(cx, 0.6, cz));
+      carParts.push(new THREE.BoxGeometry(2.4, 0.7, 1.8).translate(cx - 0.2, 1.5, cz));
+      carStripes.push(new THREE.BoxGeometry(4.45, 0.18, 1.92).translate(cx, 0.95, cz));
+      carGlass.push(new THREE.BoxGeometry(2.25, 0.5, 1.82).translate(cx - 0.2, 1.5, cz));
+      bars.push(new THREE.BoxGeometry(0.9, 0.18, 0.4).translate(cx - 0.2, 2.0, cz + 0.45));
+      barsBlue.push(new THREE.BoxGeometry(0.9, 0.18, 0.4).translate(cx - 0.2, 2.0, cz - 0.45));
+      // Two officers on the pavement beside the car.
+      for (const k of [0, 1]) {
+        const ox = jx + sx * (ROAD_HALF + 1.6 + k * 1.6);
+        const oz = -(jy + sy * (ROAD_HALF + 1.2 + k * 0.4));
+        officerParts.push(new THREE.BoxGeometry(0.46, 0.7, 0.3).translate(ox, 1.3, oz));
+        officerParts.push(new THREE.BoxGeometry(0.2, 0.9, 0.2).translate(ox - 0.1, 0.45, oz));
+        officerParts.push(new THREE.BoxGeometry(0.2, 0.9, 0.2).translate(ox + 0.1, 0.45, oz));
+        officerParts.push(new THREE.BoxGeometry(0.48, 0.12, 0.2).translate(ox, 1.66, oz));
+        officerSkin.push(new THREE.SphereGeometry(0.13, 10, 8).translate(ox, 1.85, oz));
+      }
+    }
+  }
+  addMerged(group, carParts, policeWhite);
+  addMerged(group, carStripes, policeBlue);
+  addMerged(group, carGlass, policeGlass);
+  addMerged(group, bars, lightRed, false);
+  addMerged(group, barsBlue, lightBlue, false);
+  addMerged(group, officerParts, navy);
+  addMerged(group, officerSkin, uniformSkin);
 
   const moving = [bodies, roofs, glass, tyres, hubs, lamps, headlamps, torso, head, hair, legs, arms];
   moving.forEach((mesh) => (mesh.frustumCulled = false));

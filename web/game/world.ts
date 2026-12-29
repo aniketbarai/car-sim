@@ -196,7 +196,17 @@ function generateCity() {
           : "buildings";
       blocks.push({ ...box, kind });
 
-      if (kind === "buildings") {
+      if (kind === "buildings" && ["2,2", "5,1"].includes(key)) {
+        // A mall: one large glass block with a few storeys of shops.
+        buildings.push({
+          x0: box.x0 + 4,
+          y0: box.y0 + 4,
+          x1: box.x1 - 4,
+          y1: box.y1 - 4,
+          height: 3.5 * 8,
+          style: 2,
+        });
+      } else if (kind === "buildings") {
         const downtown = Math.max(0, 1 - Math.hypot(box.x0 + 39, box.y0 + 39) / 260);
         const w = (box.x1 - box.x0) / 3;
         const d = (box.y1 - box.y0) / 3;
@@ -509,7 +519,9 @@ export interface Body {
 }
 
 // Pushes the car out of one obstacle with a rigid-body impulse.
-// (nx, ny) points away from the obstacle. Returns the impact speed.
+// (nx, ny) points away from the obstacle; (px, py) is the contact point on the car. The obstacle
+// is a wall unless `otherMass` is given, in which case both bodies share the impulse. Returns the
+// impact speed, and reports the normal impulse in `out` so the other body can take its share.
 export function hit(
   car: Body,
   nx: number,
@@ -521,6 +533,8 @@ export function hit(
   inertia: number,
   otherVx = 0,
   otherVy = 0,
+  otherMass = Infinity,
+  out: { impulse: number } | null = null,
 ): number {
   car.x += nx * depth;
   car.y += ny * depth;
@@ -540,9 +554,13 @@ export function hit(
     wy += (dy * j) / mass;
     car.yawRate += ((rx * dy - ry * dx) * j) / inertia;
   };
-  const effective = (dx: number, dy: number) => 1 / (1 / mass + (rx * dy - ry * dx) ** 2 / inertia);
+  // Inverse effective mass for an impulse at the contact along (dx, dy). With a movable obstacle
+  // the two masses add in the denominator: 1/m1 + 1/m2.
+  const invMass = 1 / mass + 1 / otherMass;
+  const effective = (dx: number, dy: number) => 1 / (invMass + (rx * dy - ry * dx) ** 2 / inertia);
   const jn = -1.2 * vn * effective(nx, ny); // restitution 0.2
   impulse(nx, ny, jn);
+  if (out) out.impulse = jn;
   // Scraping friction along the surface.
   const tx = -ny;
   const ty = nx;
