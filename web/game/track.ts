@@ -38,9 +38,11 @@ const CONTROL: [number, number][] = [
   [-150, -70],
   [-120, -140],
   [-40, -160],
-  [40, -130],
-  [70, -60],
-  [30, -20],
+  [30, -130],
+  [30, -75],
+  [-30, -55],
+  [-70, -20],
+  [-45, 0],
 ];
 
 function catmull(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -163,6 +165,41 @@ export function surfaceMuAt(track: Track, x: number, y: number): number {
   if (lateral <= track.halfWidth) return SURFACE.asphalt;
   if (lateral <= track.halfWidth + 0.9) return SURFACE.kerb;
   return SURFACE.grass;
+}
+
+// Guard rails stand this far either side of the centreline.
+export const BARRIER_OFFSET = 14;
+
+// Stops the car at the guard rail: moves it back and removes the speed into the rail.
+export function keepInsideBarriers(
+  track: Track,
+  car: { x: number; y: number; heading: number; vx: number; vy: number; yawRate: number },
+  hint: number,
+): void {
+  const near = nearestOnTrack(track, car.x, car.y, hint);
+  const limit = BARRIER_OFFSET - 1.1; // half a car width inside the rail
+  if (Math.abs(near.lateral) <= limit) return;
+  const p = track.points[near.index];
+  const side = Math.sign(near.lateral);
+  const excess = near.lateral - side * limit;
+  car.x -= p.nx * excess;
+  car.y -= p.ny * excess;
+
+  const cos = Math.cos(car.heading);
+  const sin = Math.sin(car.heading);
+  let wx = car.vx * cos - car.vy * sin;
+  let wy = car.vx * sin + car.vy * cos;
+  const into = (wx * p.nx + wy * p.ny) * side;
+  if (into <= 0) return;
+  // Bounce a little and scrub some speed, more for a harder hit.
+  wx -= p.nx * side * into * 1.2;
+  wy -= p.ny * side * into * 1.2;
+  const keep = Math.max(0.6, 1 - into * 0.02);
+  wx *= keep;
+  wy *= keep;
+  car.vx = wx * cos + wy * sin;
+  car.vy = -wx * sin + wy * cos;
+  car.yawRate *= 0.7;
 }
 
 // Bounds for the minimap: maps world coordinates into an SVG box of `width` x `height`.

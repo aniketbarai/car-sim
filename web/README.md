@@ -33,3 +33,7 @@ Gamepad: left stick steer, RT throttle, LT brake, A handbrake, LB/RB shift, Y re
 
 ## Deploy
 Import the repo in Vercel with the root directory set to `web`. Vercel detects Next.js.
+
+## Credits
+
+- Car model: [Corvette Stingray](https://sketchfab.com/3d-models/corvette-stingray-edabade6d6074197ba73a52809e398a4) by [Harri3D](https://sketchfab.com/harrisondorn), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Converted from USDZ to GLB, simplified and compressed.
