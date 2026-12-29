@@ -32,7 +32,7 @@ export function buildBuildings(quality: Quality): THREE.Group {
   const group = new THREE.Group();
   group.name = "buildings";
   const styles = [
-    facade("#b9775a", "#eee3d0", "#8fb4cc", "#2c4256", 60, 62), // brick flats
+    facade("#8f3f2e", "#d9cbb0", "#8fb4cc", "#2c4256", 56, 66), // Victorian red brick, stone surrounds
     facade("#d8cfbc", "#6c675c", "#9fc0d6", "#34495c", 70, 56), // plaster
     facade("#55687a", "#2b3945", "#b4d3e8", "#46657f", 120, 100), // glass office
     facade("#9b9d9c", "#d5d6d2", "#86a5b8", "#26353f", 108, 54), // concrete
