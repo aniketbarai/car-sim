@@ -6,8 +6,9 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { buildCar, loadCarModel } from "@/game/carModel";
 import { BLOCK, CITY, ROADS, ROAD_HALF, collideStatic, insideBuilding, surfaceMuAt } from "@/game/city";
 import { buildCity } from "@/game/cityScene";
+import { createSound, type Sound } from "@/game/sound";
 import { collideTraffic, createTraffic, stepTraffic } from "@/game/traffic";
-import { CAR, createState, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
+import { CAR, createState, steerRamp, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
 
 const PHYS_DT = 1 / 480; // physics step (s)
 const SKID_MAX = 6000; // skid mark segments kept in the pool
@@ -93,50 +94,15 @@ export default function DrivingGame() {
     let skidCount = 0;
     const lastSkid: (THREE.Vector3 | null)[] = [null, null, null, null];
 
-    // ---------- audio (engine) ----------
-    let audioCtx: AudioContext | null = null;
-    let oscA: OscillatorNode | null = null;
-    let oscB: OscillatorNode | null = null;
-    let engineGain: GainNode | null = null;
+    // ---------- audio ----------
+    // Browsers only allow sound after a key or pointer press.
+    let sound: Sound | null = null;
     const ensureAudio = () => {
-      if (audioCtx) {
-        if (audioCtx.state === "suspended") audioCtx.resume();
-        return;
-      }
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
-      oscA = audioCtx.createOscillator();
-      oscA.type = "sawtooth";
-      oscB = audioCtx.createOscillator();
-      oscB.type = "square";
-      const filter = audioCtx.createBiquadFilter();
-      filter.type = "lowpass";
-      filter.frequency.value = 900;
-      engineGain = audioCtx.createGain();
-      engineGain.gain.value = 0;
-      oscA.connect(filter);
-      oscB.connect(filter);
-      filter.connect(engineGain);
-      engineGain.connect(audioCtx.destination);
-      oscA.start();
-      oscB.start();
+      sound ??= createSound();
+      sound?.resume();
     };
-
-    const thud = (impact: number) => {
-      if (!audioCtx || settingsRef.current.muted) return;
-      const now = audioCtx.currentTime;
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(110, now);
-      osc.frequency.exponentialRampToValueAtTime(35, now + 0.25);
-      gain.gain.setValueAtTime(Math.min(0.5, impact * 0.04), now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-      osc.connect(gain).connect(audioCtx.destination);
-      osc.start(now);
-      osc.stop(now + 0.3);
-    };
+    window.addEventListener("pointerdown", ensureAudio);
+    let lastGear = 1;
 
     // ---------- game state ----------
     let state: VehicleState = createState(SPAWN.x, SPAWN.y, SPAWN.heading);
@@ -154,6 +120,7 @@ export default function DrivingGame() {
     let padBrake = 0;
     let padSteer = 0;
     let padHandbrake = false;
+    let padHorn = false;
     let camMode: "chase" | "cockpit" = settingsRef.current.cockpit ? "cockpit" : "chase";
 
     function reset() {
@@ -235,11 +202,14 @@ export default function DrivingGame() {
       const pad = Array.from(pads).find((p) => p && p.connected);
       if (!pad) {
         padThrottle = padBrake = padSteer = 0;
-        padHandbrake = false;
+        padHandbrake = padHorn = false;
         return;
       }
       const dz = (v: number) => (Math.abs(v) < 0.08 ? 0 : v);
-      padSteer = -dz(pad.axes[0] ?? 0);
+      // Squared response: fine control near the centre, full lock at the edge.
+      const stick = dz(pad.axes[0] ?? 0);
+      padSteer = -Math.sign(stick) * stick * stick;
+      padHorn = !!pad.buttons[10]?.pressed;
       padThrottle = pad.buttons[7]?.value ?? 0;
       padBrake = pad.buttons[6]?.value ?? 0;
       padHandbrake = !!pad.buttons[0]?.pressed;
@@ -269,9 +239,7 @@ export default function DrivingGame() {
       throttleInput = Math.max(kThrottle, padThrottle);
       brakeInput = Math.max(kBrake, padBrake);
       const steerTarget = Math.abs(padSteer) > 0 ? padSteer : kSteer;
-      const rate = 2.8 * dt;
-      steerInput += Math.max(-rate, Math.min(rate, steerTarget - steerInput));
-      if (steerTarget === 0) steerInput *= Math.max(0, 1 - 6 * dt);
+      steerInput = steerRamp(steerInput, steerTarget, Math.hypot(state.vx, state.vy), dt);
       const handbrake = !!keys["Space"] || padHandbrake;
       const shift = pendingShift;
       pendingShift = 0;
@@ -386,7 +354,7 @@ export default function DrivingGame() {
         }
         if (impact > 2) {
           shake = Math.min(0.5, impact * 0.04);
-          thud(impact);
+          sound?.crash(impact);
         }
         stepTraffic(world, state, frameDt);
         city.updateMovers();
@@ -465,14 +433,28 @@ export default function DrivingGame() {
       camera.position.y += (Math.random() - 0.5) * shake;
       renderer.render(scene, camera);
 
-      // Engine sound.
-      if (audioCtx && oscA && oscB && engineGain) {
-        const t = audioCtx.currentTime;
-        const rpm = state.rpm;
-        oscA.frequency.setTargetAtTime(rpm / 30, t, 0.03);
-        oscB.frequency.setTargetAtTime(rpm / 60, t, 0.03);
-        const vol = settingsRef.current.muted ? 0 : 0.03 + 0.09 * throttleInput + 0.02 * Math.min(1, rpm / 6000);
-        engineGain.gain.setTargetAtTime(vol, t, 0.05);
+      // Sound.
+      if (sound) {
+        sound.horn(!pausedRef.current && (!!keys["KeyH"] || padHorn));
+        if (pausedRef.current) {
+          sound.silence();
+        } else {
+          const slip = Math.max(...state.slipAngle.map((v) => Math.abs(v) - 0.1), ...state.slipRatio.map((v) => (Math.abs(v) - 0.2) * 0.4), 0);
+          const mu = Math.min(...state.surfaceMu);
+          let nearest = Infinity;
+          for (const c of world.cars) nearest = Math.min(nearest, Math.hypot(c.x - state.x, c.y - state.y));
+          if (state.gear !== lastGear && speed > 2) sound.shift();
+          lastGear = state.gear;
+          sound.update({
+            rpm: state.rpm,
+            throttle: throttleInput,
+            speed,
+            slide: Math.min(1, slip * 5),
+            rough: mu < 0.7 ? 1 : mu < 0.95 ? 0.4 : 0,
+            traffic: Math.max(0, 1 - nearest / 40),
+            muted: settingsRef.current.muted,
+          });
+        }
       }
 
       // HUD (DOM writes at ~10 Hz, minimap every frame).
@@ -532,7 +514,8 @@ export default function DrivingGame() {
       window.removeEventListener("keydown", onDown);
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("resize", resize);
-      if (audioCtx) audioCtx.close();
+      window.removeEventListener("pointerdown", ensureAudio);
+      sound?.close();
       disposed = true;
       carEnv.dispose();
       renderer.dispose();
@@ -614,6 +597,7 @@ export default function DrivingGame() {
         <span><kbd>S</kbd> brake / reverse</span>
         <span><kbd>A</kbd><kbd>D</kbd> steer</span>
         <span><kbd>Space</kbd> handbrake</span>
+        <span><kbd>H</kbd> horn</span>
         <span><kbd>Q</kbd><kbd>E</kbd> shift (manual)</span>
         <span><kbd>G</kbd> gearbox</span>
         <span><kbd>T</kbd> assists</span>

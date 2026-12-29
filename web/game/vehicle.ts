@@ -55,7 +55,7 @@ export const CAR = {
   handbrakeRear: 2600, // extra N m per rear wheel
 
   maxSteer: 0.6, // rad, lock at standstill
-  steerRate: 2.2, // rad/s, road-wheel angle rate
+  steerRate: 3.5, // rad/s, road-wheel angle rate
 } as const;
 
 export type Wheel = 0 | 1 | 2 | 3; // FL, FR, RL, RR
@@ -170,9 +170,19 @@ function ackermann(delta: number, wheelY: number): number {
   return Math.atan((CAR.wheelbase * t) / (CAR.wheelbase - wheelY * t));
 }
 
-// Speed-sensitive steering lock. Less lock at speed keeps the tires inside their grip.
+// Speed-sensitive steering lock: the angle that corners at about the tyres' limit at this
+// speed, plus a little for the slip angle, and never more than the rack allows.
 export function steerLock(speed: number): number {
-  return 0.03 + (CAR.maxSteer - 0.03) / (1 + Math.pow(speed / 5, 2));
+  const gripLimit = Math.atan((CAR.wheelbase * 0.95 * G) / Math.max(speed * speed, 1));
+  return Math.min(CAR.maxSteer, gripLimit * 0.92 + 0.022);
+}
+
+// Turns on/off keys into hand movements: quick at parking speed, calmer when fast,
+// and quicker back to centre or into opposite lock than away from centre.
+export function steerRamp(current: number, target: number, speed: number, dt: number): number {
+  const returning = target === 0 || target * current < 0;
+  const rate = (returning ? 7 : 2.2 + 2.3 / (1 + speed / 15)) * dt;
+  return current + Math.max(-rate, Math.min(rate, target - current));
 }
 
 function engineTorque(rpm: number): number {
@@ -407,6 +417,12 @@ export function stepVehicle(
     const wanted = Math.max(-limit, Math.min(limit, (s.vx * Math.tan(steer)) / L));
     const excess = s.yawRate - wanted;
     if (Math.abs(excess) > 0.12) escMoment = Math.max(-5000, Math.min(5000, -(excess - Math.sign(excess) * 0.12) * 9000));
+  }
+
+  // It also catches a slide: turn the nose back towards where the car is travelling.
+  if (c.tractionControl && !c.handbrake && s.vx > 6) {
+    const beta = Math.atan2(s.vy, s.vx);
+    if (Math.abs(beta) > 0.08) escMoment += (beta - Math.sign(beta) * 0.08) * 22000;
   }
 
   let nvx = s.vx + dvx * dt;

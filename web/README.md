@@ -16,6 +16,7 @@ npm run dev      # http://localhost:3000
 - `game/city.ts` — street grid, buildings, surface grip, static collisions
 - `game/traffic.ts` — traffic, traffic lights, pedestrians, car-to-car collisions
 - `game/cityScene.ts` — city, traffic and people rendering
+- `game/sound.ts` — synthesised engine, tyres, wind, road, traffic, horn and crashes
 - `game/carModel.ts` — the player's car model
 
 ## Physics model
@@ -33,7 +34,7 @@ npm run dev      # http://localhost:3000
 - Aero drag, rolling resistance, per-wheel surface grip.
 
 ## Controls
-W/↑ throttle · S/↓ brake, hold when stopped to reverse · A/D or ←/→ steer · Space handbrake · Q/E manual shift ·
+W/↑ throttle · S/↓ brake, hold when stopped to reverse · A/D or ←/→ steer · Space handbrake · H horn · Q/E manual shift ·
 G gearbox auto/manual · T assists · C camera · M sound · R reset · P/Esc pause.
 Gamepad: left stick steer, RT throttle, LT brake, A handbrake, LB/RB shift, Y reset, B camera.
 
