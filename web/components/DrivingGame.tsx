@@ -2,12 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { buildScene } from "@/game/scenery";
 import { CAR, createState, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
-import { COASTLINE_LOOP as TRACK, TRACK_BOUNDS as B, nearestOnTrack, surfaceMuAt } from "@/game/track";
+import { COASTLINE_LOOP as TRACK, TRACK_BOUNDS as B, keepInsideBarriers, nearestOnTrack, surfaceMuAt } from "@/game/track";
 
 // ---------- constants ----------
 const PHYS_DT = 1 / 480; // physics step (s)
-const BEST_KEY = "carsim-best-v2";
+const BEST_KEY = "carsim-best-v3";
+// "Corvette Stingray" by Harri3D, CC BY 4.0 (converted and simplified).
+const CAR_MODEL_URL = "/models/corvette.glb";
 const SKID_MAX = 6000; // skid mark segments kept in the pool
 const N = TRACK.points.length;
 
@@ -28,163 +34,9 @@ function formatDelta(ms: number): string {
   return `${sign}${a.toFixed(3)}`;
 }
 
-// Deterministic random so the scenery is the same on every visit.
-function mulberry32(seed: number) {
-  let t = seed;
-  return () => {
-    t += 0x6d2b79f5;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 // Map game coordinates (x forward, y left) into three.js world (x, up, z).
 function toWorld(x: number, y: number, yOffset = 0): THREE.Vector3 {
   return new THREE.Vector3(x, yOffset, -y);
-}
-
-// Strip between two lateral offsets from the centreline, for the points where keep(i) is true.
-function buildStrip(from: number, to: number, y: number, keep: (i: number) => boolean): THREE.BufferGeometry {
-  const pos: number[] = [];
-  for (let i = 0; i < N; i++) {
-    if (!keep(i)) continue;
-    const j = (i + 1) % N;
-    const p = TRACK.points[i];
-    const q = TRACK.points[j];
-    const a = toWorld(p.x + p.nx * from, p.y + p.ny * from, y);
-    const b = toWorld(p.x + p.nx * to, p.y + p.ny * to, y);
-    const c = toWorld(q.x + q.nx * from, q.y + q.ny * from, y);
-    const d = toWorld(q.x + q.nx * to, q.y + q.ny * to, y);
-    // Counter-clockwise when seen from above (three.js front faces), so the strip faces up.
-    pos.push(a.x, a.y, a.z, c.x, c.y, c.z, b.x, b.y, b.z);
-    pos.push(b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function buildScene(scene: THREE.Scene) {
-  const hw = TRACK.halfWidth;
-
-  // Asphalt.
-  const road = new THREE.Mesh(
-    buildStrip(-hw, hw, 0.02, () => true),
-    new THREE.MeshStandardMaterial({ color: 0x3a3e46, roughness: 0.88, metalness: 0 }),
-  );
-  road.receiveShadow = true;
-  scene.add(road);
-
-  // Kerbs: red and white blocks on both edges.
-  const redKerb = new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.7 });
-  const whiteKerb = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.7 });
-  for (const side of [1, -1]) {
-    const inner = side * hw;
-    const outer = side * (hw + 0.9);
-    const lo = Math.min(inner, outer);
-    const hi = Math.max(inner, outer);
-    const red = new THREE.Mesh(buildStrip(lo, hi, 0.03, (i) => Math.floor(i / 3) % 2 === 0), redKerb);
-    const white = new THREE.Mesh(buildStrip(lo, hi, 0.03, (i) => Math.floor(i / 3) % 2 === 1), whiteKerb);
-    red.receiveShadow = true;
-    white.receiveShadow = true;
-    scene.add(red, white);
-  }
-
-  // Dashed centre line.
-  const dashMat = new THREE.MeshBasicMaterial({ color: 0xf2f2f2 });
-  for (let i = 0; i < N; i += 6) {
-    const p = TRACK.points[i];
-    const dash = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, 0.22), dashMat);
-    dash.position.copy(toWorld(p.x, p.y, 0.03));
-    dash.rotation.y = Math.atan2(-p.ty, p.tx);
-    scene.add(dash);
-  }
-
-  // Checkered start/finish line.
-  const s0 = TRACK.points[0];
-  const yaw0 = Math.atan2(-s0.ty, s0.tx);
-  const white = new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const black = new THREE.MeshBasicMaterial({ color: 0x111111 });
-  const cols = 10;
-  for (let r = 0; r < 2; r++) {
-    for (let c = 0; c < cols; c++) {
-      const across = -hw + ((c + 0.5) * 2 * hw) / cols;
-      const along = (r - 0.5) * 1.0;
-      const nx = -s0.ty;
-      const ny = s0.tx;
-      const x = s0.x + nx * across + s0.tx * along;
-      const y = s0.y + ny * across + s0.ty * along;
-      const tile = new THREE.Mesh(
-        new THREE.BoxGeometry(1.0, 0.03, (2 * hw) / cols),
-        (r + c) % 2 === 0 ? white : black,
-      );
-      tile.position.copy(toWorld(x, y, 0.04));
-      tile.rotation.y = yaw0;
-      scene.add(tile);
-    }
-  }
-
-  // Distance posts every 100 m on the right-hand verge.
-  const postMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 });
-  const signMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.6 });
-  let nextMark = 100;
-  for (let i = 0; i < N; i++) {
-    const p = TRACK.points[i];
-    if (p.s < nextMark) continue;
-    nextMark += 100;
-    const off = -(hw + 2.5);
-    const x = p.x + p.nx * off;
-    const y = p.y + p.ny * off;
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.15, 1.6, 0.15), postMat);
-    post.position.copy(toWorld(x, y, 0.8));
-    const sign = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.5, 0.9), signMat);
-    sign.position.copy(toWorld(x, y, 1.7));
-    sign.rotation.y = Math.atan2(-p.ty, p.tx);
-    scene.add(post, sign);
-  }
-
-  // Trees: instanced trunks and crowns scattered beside the road.
-  const rand = mulberry32(42);
-  const placements: { x: number; y: number; scale: number }[] = [];
-  for (let k = 0; k < 360; k++) {
-    const i = Math.floor(rand() * N);
-    const p = TRACK.points[i];
-    const side = rand() < 0.5 ? 1 : -1;
-    const dist = hw + 6 + rand() * 45;
-    const x = p.x + p.nx * side * dist;
-    const y = p.y + p.ny * side * dist;
-    if (Math.abs(x) > 700 || Math.abs(y) > 700) continue;
-    placements.push({ x, y, scale: 0.8 + rand() * 0.7 });
-  }
-  const trunkGeo = new THREE.CylinderGeometry(0.25, 0.35, 3, 6);
-  trunkGeo.translate(0, 1.5, 0);
-  const crownGeo = new THREE.IcosahedronGeometry(2.4, 0);
-  crownGeo.translate(0, 4.6, 0);
-  const trunks = new THREE.InstancedMesh(
-    trunkGeo,
-    new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 1 }),
-    placements.length,
-  );
-  const crowns = new THREE.InstancedMesh(
-    crownGeo,
-    new THREE.MeshStandardMaterial({ color: 0x2f6b2f, roughness: 0.9, flatShading: true }),
-    placements.length,
-  );
-  const m4 = new THREE.Matrix4();
-  placements.forEach((t, idx) => {
-    m4.compose(
-      toWorld(t.x, t.y, 0),
-      new THREE.Quaternion(),
-      new THREE.Vector3(t.scale, t.scale, t.scale),
-    );
-    trunks.setMatrixAt(idx, m4);
-    crowns.setMatrixAt(idx, m4);
-  });
-  trunks.castShadow = true;
-  crowns.castShadow = true;
-  scene.add(trunks, crowns);
 }
 
 function buildCar(): {
@@ -260,6 +112,48 @@ function buildCar(): {
   return { group, wheelPivots, wheelSpins, brakeLights };
 }
 
+// Replaces the placeholder boxes with the Corvette model. If loading fails, the boxes stay.
+function loadCarModel(
+  car: ReturnType<typeof buildCar>,
+  envMap: THREE.Texture,
+  isDisposed: () => boolean,
+) {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  loader.load(
+    CAR_MODEL_URL,
+    (gltf) => {
+      if (isDisposed()) return;
+      gltf.scene.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const mat = o.material as THREE.MeshStandardMaterial;
+        mat.envMap = envMap;
+        if (mat.name === "TailLamp") o.material = car.brakeLights;
+        o.castShadow = !mat.transparent;
+        o.receiveShadow = true;
+      });
+      car.brakeLights.envMap = envMap;
+
+      // Drop the placeholder meshes, keeping the wheel pivot groups.
+      car.group.children.filter((c) => c instanceof THREE.Mesh).forEach((c) => car.group.remove(c));
+      car.group.add(gltf.scene.getObjectByName("body")!);
+
+      (["FL", "FR", "RL", "RR"] as const).forEach((id, i) => {
+        const wheel = gltf.scene.getObjectByName(`wheel_${id}`)!;
+        const brake = gltf.scene.getObjectByName(`brake_${id}`)!;
+        car.wheelPivots[i].position.copy(wheel.position);
+        wheel.position.set(0, 0, 0);
+        brake.position.sub(car.wheelPivots[i].position);
+        car.wheelSpins[i].clear();
+        car.wheelSpins[i].add(wheel);
+        car.wheelPivots[i].add(brake); // calipers steer but do not spin
+      });
+    },
+    undefined,
+    (err) => console.error("Could not load the car model", err),
+  );
+}
+
 export default function DrivingGame() {
   const mountRef = useRef<HTMLDivElement>(null);
   const hudRef = useRef<Record<string, HTMLElement | null>>({});
@@ -288,25 +182,7 @@ export default function DrivingGame() {
     mount.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    // Sky gradient.
-    const skyCanvas = document.createElement("canvas");
-    skyCanvas.width = 2;
-    skyCanvas.height = 256;
-    const sctx = skyCanvas.getContext("2d");
-    if (sctx) {
-      const grad = sctx.createLinearGradient(0, 0, 0, 256);
-      grad.addColorStop(0, "#3c8dd8");
-      grad.addColorStop(0.6, "#b9dcf2");
-      grad.addColorStop(1, "#e8f3f8");
-      sctx.fillStyle = grad;
-      sctx.fillRect(0, 0, 2, 256);
-    }
-    const skyTex = new THREE.CanvasTexture(skyCanvas);
-    skyTex.colorSpace = THREE.SRGBColorSpace;
-    scene.background = skyTex;
-    scene.fog = new THREE.Fog(0xcfe6f3, 260, 1000);
-
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 2000);
 
     scene.add(new THREE.HemisphereLight(0xddeeff, 0x3d5a2a, 0.9));
     const sun = new THREE.DirectionalLight(0xfff3dc, 2.0);
@@ -324,18 +200,17 @@ export default function DrivingGame() {
     scene.add(sun);
     scene.add(sun.target);
 
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(3000, 3000),
-      new THREE.MeshStandardMaterial({ color: 0x4c8a3a, roughness: 1 }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
     buildScene(scene);
 
-    const { group: car, wheelPivots, wheelSpins, brakeLights } = buildCar();
+    const carParts = buildCar();
+    const { group: car, wheelPivots, wheelSpins, brakeLights } = carParts;
     scene.add(car);
+    // Reflections for the car's paint and metal only; the scenery keeps its own lighting.
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const carEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+    let disposed = false;
+    loadCarModel(carParts, carEnv, () => disposed);
 
     // Skid marks: a ring buffer of quads.
     const skidPos = new Float32Array(SKID_MAX * 6 * 3);
@@ -674,6 +549,7 @@ export default function DrivingGame() {
           const c = readControls(PHYS_DT);
           const muAt = (x: number, y: number) => surfaceMuAt(TRACK, x, y);
           state = stepVehicle(state, c, PHYS_DT, muAt);
+          keepInsideBarriers(TRACK, state, idx);
           elapsed += PHYS_DT;
           simTime += PHYS_DT;
           acc -= PHYS_DT;
@@ -695,7 +571,8 @@ export default function DrivingGame() {
       // Wheels: spin with wheel speed, steer the front pair (Ackermann).
       for (let i = 0; i < 4; i++) {
         wheelPivots[i].rotation.y = i < 2 ? angleFromSteer(state.steer, i) : 0;
-        wheelSpins[i].rotation.x -= state.omega[i] * frameDt;
+        // The axle runs along the local z axis.
+        wheelSpins[i].rotation.z -= state.omega[i] * frameDt;
       }
 
       // Shadow camera follows the car.
@@ -827,6 +704,8 @@ export default function DrivingGame() {
       window.removeEventListener("keyup", onUp);
       window.removeEventListener("resize", resize);
       if (audioCtx) audioCtx.close();
+      disposed = true;
+      carEnv.dispose();
       renderer.dispose();
       renderer.domElement.remove();
     };
@@ -932,6 +811,10 @@ export default function DrivingGame() {
             <h2>{TRACK.name}</h2>
             <p>Press any key to start. Tyres grip differently on asphalt, kerbs and grass. Watch the wheelspin and the load on each corner.</p>
             <p className="muted">Set a lap, then beat it: the live delta shows whether you are up or down on your best.</p>
+            <p className="muted">
+              Car model: <a style={{ color: "inherit" }} href="https://sketchfab.com/3d-models/corvette-stingray-edabade6d6074197ba73a52809e398a4" target="_blank" rel="noreferrer">Corvette Stingray</a> by Harri3D,{" "}
+              <a style={{ color: "inherit" }} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, simplified.
+            </p>
           </div>
         </div>
       )}
