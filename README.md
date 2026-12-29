@@ -17,7 +17,8 @@ and a web layer for distribution and services.
 the browser (Next.js + three.js): a GLB Corvette with working wheels, lights and a cockpit, a
 fixed-step four-wheel tyre model, left-hand AI traffic with signals, a 3.2 km coastal loop with
 a bay causeway and a mountain tunnel, a 62-lane city grid, four cameras, synthesised engine
-audio, a premium HUD with minimap, and Low/Medium/High quality presets.
+audio, a premium HUD with minimap, six driving events with personal records, a garage that
+repaints and upgrades the actual car, and Low/Medium/High quality presets.
 
 ```bash
 cd web && npm install && npm run dev     # http://localhost:3000

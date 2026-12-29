@@ -481,6 +481,14 @@ addBox({ x0: 102, y0: 437, x1: WORLD.maxX, y1: WORLD.maxY });
 addBox({ x0: 452, y0: WORLD.minY, x1: WORLD.maxX, y1: WORLD.maxY });
 addBox({ x0: WORLD.minX, y0: WORLD.minY, x1: -452, y1: WORLD.maxY });
 
+/**
+ * Register a thin roadside obstacle (sign post, barrier post) with the collision grid.
+ * Called while the environment is built, before the player starts driving.
+ */
+export function addRoadsideSolid(x: number, y: number, r: number) {
+  addCircle(x, y, r);
+}
+
 export function pointBlocked(x: number, y: number, margin = 0): boolean {
   const cell = grid.get(`${Math.floor(x / CELL)},${Math.floor(y / CELL)}`);
   if (!cell) return false;

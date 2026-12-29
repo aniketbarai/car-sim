@@ -6,7 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "check:physics": "node --experimental-strip-types scripts/physics-check.mts",
+    "check:world": "node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/world-check.mts",
+    "check:environment": "node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/environment-check.mts",
+    "check:missions": "node --experimental-strip-types --import ./scripts/register-ts.mjs scripts/mission-check.mts"
   },
   "dependencies": {
     "next": "14.2.15",

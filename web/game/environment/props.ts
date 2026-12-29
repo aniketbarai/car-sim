@@ -2,7 +2,7 @@
 // roundabout lighthouse.
 import * as THREE from "three";
 import { CITY, ROUNDABOUT, SCENERY, mulberry32 } from "@/game/world";
-import { addMerged, instances, mergeList, setAt, speckle, std } from "./common";
+import { addMerged, finalizeInstances, instances, mergeList, setAt, speckle, std } from "./common";
 import { lightAt } from "@/game/traffic";
 import { type Quality } from "./types";
 
@@ -11,6 +11,26 @@ export interface Props {
   updateSignals: (time: number) => void;
   setNight: (amount: number) => void;
   setQuality: (q: Quality) => void;
+}
+
+// A shared clock drives the vegetation sway in the vertex shader.
+const wind = { value: 0 };
+
+function windify(mat: THREE.Material, amount: number) {
+  const m = mat as THREE.MeshStandardMaterial & { onBeforeCompile?: (s: THREE.WebGLProgramParametersWithUniforms) => void };
+  m.onBeforeCompile = (shader) => {
+    shader.uniforms.uWind = wind;
+    shader.vertexShader = `uniform float uWind;\n${shader.vertexShader}`.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+      vec2 inst = instanceMatrix[3].xz;
+      float phase = uWind * 1.35 + inst.x * 0.21 + inst.y * 0.17;
+      float lift = max(0.0, position.y) * ${amount.toFixed(3)};
+      transformed.x += sin(phase) * lift * 0.11;
+      transformed.z += cos(phase * 0.83 + 1.2) * lift * 0.08;`,
+    );
+  };
+  m.customProgramCacheKey = () => `wind-${amount}`;
 }
 
 export function buildProps(quality: Quality): Props {
@@ -31,6 +51,7 @@ export function buildProps(quality: Quality): Props {
   const trunkGeo = new THREE.CylinderGeometry(0.2, 0.34, 4, 7).translate(0, 2, 0);
   const trunkMat = std({ color: 0x5a4330, roughness: 1 });
   const leafMat = std({ map: speckle([96, 132, 62], 96, 23), flatShading: true, roughness: 0.95 });
+  windify(leafMat, 0.55);
   const nTrees = CITY.trees.length;
   const trunks = instances(group, trunkGeo, trunkMat, nTrees, quality !== "low");
   const crowns = instances(group, leaves, leafMat, nTrees, quality !== "low");
@@ -55,7 +76,9 @@ export function buildProps(quality: Quality): Props {
     }),
   )!;
   const palmTrunks = instances(group, palmTrunk, std({ color: 0x7a6247, roughness: 1 }), SCENERY.palms.length, quality !== "low");
-  const palmCrowns = instances(group, frond, std({ color: 0x4e7c3a, roughness: 0.9, flatShading: true, side: THREE.DoubleSide }), SCENERY.palms.length, quality !== "low");
+  const palmMat = std({ color: 0x4e7c3a, roughness: 0.9, flatShading: true, side: THREE.DoubleSide });
+  windify(palmMat, 0.9);
+  const palmCrowns = instances(group, frond, palmMat, SCENERY.palms.length, quality !== "low");
   SCENERY.palms.forEach((p, i) => {
     const yaw = rand() * 6.28;
     const lean = 0.04 + rand() * 0.08;
@@ -104,6 +127,8 @@ export function buildProps(quality: Quality): Props {
     setAt(hwHeads, i, l.x, 0, l.y, l.yaw);
   });
 
+  finalizeInstances(trunks, crowns, palmTrunks, palmCrowns, cityLamps, cityHeads, hwLamps, hwHeads);
+
   // ---- traffic signals ----
   const poles = instances(group, new THREE.CylinderGeometry(0.09, 0.11, 4, 8).translate(0, 2, 0), metal, CITY.poles.length);
   const heads = instances(group, new THREE.BoxGeometry(0.45, 1.1, 0.45).translate(0, 4.4, 0), std({ color: 0x15171a }), CITY.poles.length);
@@ -123,6 +148,8 @@ export function buildProps(quality: Quality): Props {
     setAt(heads, i, p.x, 0, p.y);
     bulbs.forEach((b) => setAt(b, i, p.x, 0, p.y));
   });
+
+  finalizeInstances(poles, heads, bulbs[0], bulbs[1]);
 
   // ---- lighthouse on the roundabout ----
   const lighthouse = new THREE.Group();
@@ -177,6 +204,7 @@ export function buildProps(quality: Quality): Props {
     red: new THREE.Color(0xff2a1a),
   };
   const updateSignals = (time: number) => {
+    wind.value = time;
     bulbs.forEach((mesh, axis) => {
       CITY.poles.forEach((p, i) => {
         mesh.setColorAt(i, signal[lightAt(p.road[0], p.road[1], axis as 0 | 1, time)]);

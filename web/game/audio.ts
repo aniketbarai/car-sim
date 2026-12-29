@@ -96,6 +96,15 @@ export function createSound() {
   };
 
   let horn: { stop: () => void } | null = null;
+  let lastCrash = -1;
+
+  // Indicator blip runs on one persistent oscillator: no per-tick allocation.
+  const tickGain = gain(0);
+  const tickOsc = ctx.createOscillator();
+  tickOsc.type = "square";
+  tickOsc.frequency.value = 1320;
+  tickOsc.connect(tickGain);
+  tickOsc.start();
 
   return {
     resume() {
@@ -125,6 +134,10 @@ export function createSound() {
       set(gravel.band.frequency, 1300 + 700 * loose);
     },
     crash(impact: number) {
+      // Scraping a wall fires every frame; keep it to a handful per second.
+      const now = ctx.currentTime;
+      if (now - lastCrash < 0.14) return;
+      lastCrash = now;
       const level = Math.min(0.9, impact * 0.07);
       burst(1800, level, 0.18);
       burst(160, level, 0.45);
@@ -153,15 +166,10 @@ export function createSound() {
     // UI blip for indicators and menus.
     tick(high = false) {
       const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      osc.type = "square";
-      osc.frequency.value = high ? 1760 : 1320;
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.05, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
-      osc.connect(g).connect(master);
-      osc.start(now);
-      osc.stop(now + 0.05);
+      tickOsc.frequency.setValueAtTime(high ? 1760 : 1320, now);
+      tickGain.gain.cancelScheduledValues(now);
+      tickGain.gain.setValueAtTime(0.05, now);
+      tickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.05);
     },
     // Fades out, for pause.
     silence() {

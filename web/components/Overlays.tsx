@@ -44,6 +44,9 @@ export default function Overlays({ onStart, onReset }: Props) {
   const settings = useSettings();
   const set = gameStore.set;
 
+  // A dedicated panel replaces the menus underneath it.
+  if (settings.panel !== "none") return null;
+
   if (!settings.started) {
     return (
       <div className="overlay start">
@@ -60,6 +63,12 @@ export default function Overlays({ onStart, onReset }: Props) {
             <button type="button" className="btn primary" onClick={onStart}>
               Start driving
             </button>
+            <button type="button" className="btn" onClick={() => gameStore.set({ panel: "garage", paused: true })}>
+              Garage
+            </button>
+            <button type="button" className="btn" onClick={() => gameStore.set({ panel: "missions", paused: true })}>
+              Missions
+            </button>
             <button
               type="button"
               className="btn"
@@ -68,6 +77,7 @@ export default function Overlays({ onStart, onReset }: Props) {
               Quality: {settings.quality}
             </button>
           </div>
+          {!settings.ready && <div className="start-loading">Preparing the car and the world…</div>}
           <div className="start-keys">
             <span>
               <kbd>W</kbd>
@@ -223,6 +233,12 @@ export default function Overlays({ onStart, onReset }: Props) {
         </div>
 
         <div className="pause-foot">
+          <button type="button" className="btn" onClick={() => set({ panel: "garage" })}>
+            Garage (V)
+          </button>
+          <button type="button" className="btn" onClick={() => set({ panel: "missions" })}>
+            Missions (N)
+          </button>
           <button type="button" className="btn" onClick={onReset}>
             Reset car (R)
           </button>
@@ -247,6 +263,8 @@ export default function Overlays({ onStart, onReset }: Props) {
           <span><kbd>M</kbd> sound</span>
           <span><kbd>F</kbd> guide</span>
           <span><kbd>`</kbd> HUD</span>
+          <span><kbd>V</kbd> garage</span>
+          <span><kbd>N</kbd> missions</span>
           <span><kbd>R</kbd> reset</span>
           <span><kbd>P</kbd> pause</span>
         </div>

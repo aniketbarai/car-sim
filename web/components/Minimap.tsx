@@ -13,7 +13,7 @@ import {
   ROUNDABOUT,
   TUNNEL,
 } from "@/game/world";
-import { type Telemetry } from "@/game/state";
+import { type Telemetry, useSettings } from "@/game/state";
 
 interface Props {
   telemetry: React.MutableRefObject<Telemetry>;
@@ -34,6 +34,7 @@ const COLORS = {
 };
 
 export default function Minimap({ telemetry }: Props) {
+  const settings = useSettings();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const zoomRef = useRef(1);
   const rotateRef = useRef(true);
@@ -185,6 +186,33 @@ export default function Minimap({ telemetry }: Props) {
         ctx.arc(d.x, -d.y, dotR, 0, Math.PI * 2);
         ctx.fill();
       }
+      // Mission gate: a pulsing ring in the world, drawn before the player arrow.
+      if (t.gateActive) {
+        const gx = t.gateX;
+        const gy = -t.gateY;
+        const dist = Math.hypot(t.gateX - t.x, t.gateY - t.y);
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 260);
+        ctx.beginPath();
+        ctx.arc(gx, gy, 9 + pulse * 3, 0, Math.PI * 2);
+        ctx.strokeStyle = "#ffc14d";
+        ctx.lineWidth = Math.max(2 / s, 1.2);
+        ctx.stroke();
+        ctx.fillStyle = "rgba(255,193,77,0.22)";
+        ctx.fill();
+        // Off-map hint: a small chevron on the clipped edge, pointing at the gate.
+        if (dist > 300) {
+          const a = Math.atan2(gy - -t.y, gx - t.x);
+          const ex = t.x + Math.cos(a) * 300;
+          const ey = -t.y + Math.sin(a) * 300;
+          ctx.beginPath();
+          ctx.moveTo(ex + Math.cos(a) * 12, ey + Math.sin(a) * 12);
+          ctx.lineTo(ex + Math.cos(a + 2.4) * 10, ey + Math.sin(a + 2.4) * 10);
+          ctx.lineTo(ex + Math.cos(a - 2.4) * 10, ey + Math.sin(a - 2.4) * 10);
+          ctx.closePath();
+          ctx.fillStyle = "#ffc14d";
+          ctx.fill();
+        }
+      }
       ctx.restore();
 
       // Player arrow, always at the centre.
@@ -209,7 +237,9 @@ export default function Minimap({ telemetry }: Props) {
     };
     raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, [telemetry]);
+  }, [telemetry, settings.started, settings.hud]);
+
+  if (!settings.hud || !settings.started) return null;
 
   return (
     <div className="hud hud-map panel">

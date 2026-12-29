@@ -53,6 +53,7 @@ const { buildRoads } = await import("@/game/environment/roads");
 const { buildBuildings } = await import("@/game/environment/buildings");
 const { buildProps } = await import("@/game/environment/props");
 const { buildMovers } = await import("@/game/environment/movers");
+const { buildFurniture } = await import("@/game/environment/furniture");
 const { buildCarView } = await import("@/game/vehicleModel");
 
 const stats = (name: string, root: THREE.Object3D) => {
@@ -91,6 +92,7 @@ const roads = buildRoads();
 const buildings = buildBuildings("high");
 const props = buildProps("high");
 const movers = buildMovers(world, "high");
+const furniture = buildFurniture();
 let car: ReturnType<typeof buildCarView> | null = null;
 try {
   car = buildCarView();
@@ -100,7 +102,12 @@ try {
 console.log("build time", Date.now() - t0, "ms");
 
 const total =
-  stats("terrain", terrain) + stats("roads", roads) + stats("buildings", buildings) + stats("props", props.group) + stats("movers", movers.group);
+  stats("terrain", terrain) +
+  stats("roads", roads) +
+  stats("buildings", buildings) +
+  stats("furniture", furniture) +
+  stats("props", props.group) +
+  stats("movers", movers.group);
 if (car) stats("car", car.group);
 console.log("world triangles", Math.round(total));
 props.updateSignals(0);
