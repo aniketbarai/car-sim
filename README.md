@@ -11,6 +11,20 @@ and a web layer for distribution and services.
 > leaderboards API, telemetry dashboards, store. The game binary ships through a real
 > distribution platform (itch.io, chosen). See `docs/ARCHITECTURE.md` → Hosting.
 
+## Playable now: Coastline Loop (browser)
+
+`web/` holds **Coastline Loop**, a complete free-roam coastal driving simulator that runs in
+the browser (Next.js + three.js): a GLB Corvette with working wheels, lights and a cockpit, a
+fixed-step four-wheel tyre model, left-hand AI traffic with signals, a 3.2 km coastal loop with
+a bay causeway and a mountain tunnel, a 62-lane city grid, four cameras, synthesised engine
+audio, a premium HUD with minimap, and Low/Medium/High quality presets.
+
+```bash
+cd web && npm install && npm run dev     # http://localhost:3000
+```
+
+See [`web/README.md`](web/README.md) for controls, module layout and the physics model.
+
 ## Tech Stack (validated)
 
 | Layer            | Choice                                              |

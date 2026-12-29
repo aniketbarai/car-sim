@@ -6,6 +6,8 @@ export interface SoundFrame {
   slide: number; // 0..1, how hard the tyres are sliding
   rough: number; // 0..1, how rough the surface is
   traffic: number; // 0..1, closeness of other cars
+  coast: number; // 0..1, closeness of the sea
+  volume: number; // 0..1 master level
   muted: boolean;
 }
 
@@ -75,6 +77,8 @@ export function createSound() {
   const wind = layer("bandpass", 600, 0.5);
   const road = layer("lowpass", 220, 0.7);
   const city = layer("lowpass", 400, 0.5);
+  const waves = layer("lowpass", 520, 0.7);
+  const gravel = layer("bandpass", 1600, 0.9);
 
   const set = (p: AudioParam, v: number, time = 0.05) => p.setTargetAtTime(v, ctx.currentTime, time);
 
@@ -98,7 +102,7 @@ export function createSound() {
       if (ctx.state === "suspended") void ctx.resume();
     },
     update(f: SoundFrame) {
-      set(master.gain, f.muted ? 0 : 0.8, 0.03);
+      set(master.gain, f.muted ? 0 : 0.85 * f.volume, 0.05);
       const rev = Math.min(1, f.rpm / 7200);
       for (const v of voices) set(v.osc.frequency, (f.rpm / 120) * v.detune, 0.025);
       set(engineTone.frequency, 280 + 1500 * rev + 1600 * f.throttle);
@@ -112,6 +116,13 @@ export function createSound() {
       set(road.level.gain, Math.min(1, f.speed / 30) * (0.25 + 0.6 * f.rough), 0.1);
       set(road.band.frequency, 180 + 500 * f.rough);
       set(city.level.gain, 0.05 + 0.25 * f.traffic, 0.3);
+      // Surf, louder near the shore.
+      set(waves.level.gain, 0.16 * f.coast, 1.2);
+      set(waves.band.frequency, 460 + 140 * Math.sin(Date.now() * 0.0004));
+      // Loose surfaces under the tyres.
+      const loose = Math.max(0, f.rough - 0.55);
+      set(gravel.level.gain, loose * Math.min(1, f.speed / 14) * 0.5, 0.12);
+      set(gravel.band.frequency, 1300 + 700 * loose);
     },
     crash(impact: number) {
       const level = Math.min(0.9, impact * 0.07);
@@ -138,6 +149,19 @@ export function createSound() {
         return osc;
       });
       horn = { stop: () => oscillators.forEach((o) => o.stop()) };
+    },
+    // UI blip for indicators and menus.
+    tick(high = false) {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      osc.type = "square";
+      osc.frequency.value = high ? 1760 : 1320;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.05, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.045);
+      osc.connect(g).connect(master);
+      osc.start(now);
+      osc.stop(now + 0.05);
     },
     // Fades out, for pause.
     silence() {

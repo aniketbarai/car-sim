@@ -1,349 +1,317 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { buildCar, loadCarModel } from "@/game/carModel";
-import { BLOCK, CITY, ROADS, ROAD_HALF, collideStatic, insideBuilding, surfaceMuAt } from "@/game/city";
-import { buildCity } from "@/game/cityScene";
-import { createSound, type Sound } from "@/game/sound";
+import Dashboard from "@/components/Dashboard";
+import Minimap from "@/components/Minimap";
+import Overlays from "@/components/Overlays";
+import TouchControls from "@/components/TouchControls";
+import { CAR, createState, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
+import {
+  SPAWN,
+  areaAt,
+  collideStatic,
+  nearestRoadPose,
+  pointBlocked,
+  surfaceAt,
+} from "@/game/world";
 import { collideTraffic, createTraffic, stepTraffic } from "@/game/traffic";
-import { CAR, createState, steerRamp, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
+import { createEnvironment } from "@/game/environment";
+import { CameraDirector } from "@/game/camera";
+import { buildCarView } from "@/game/vehicleModel";
+import { createSound, type Sound } from "@/game/audio";
+import { InputManager, type InputAction } from "@/game/input";
+import { createTelemetry, gameStore, type Telemetry } from "@/game/state";
+import { createSkidMarks } from "@/game/skidmarks";
 
-const PHYS_DT = 1 / 480; // physics step (s)
-const SKID_MAX = 6000; // skid mark segments kept in the pool
-// Start in the left lane of the central road, facing east.
-const SPAWN = { x: 30, y: 3.5, heading: 0 };
-const MAP_SPAN = 220; // metres shown across the minimap
+const PHYS_DT = 1 / 240; // fixed physics step
+const gripAt = (x: number, y: number) => surfaceAt(x, y).mu;
+const MAX_STEPS = 10;
 
-// Map game coordinates (x forward, y left) into three.js world (x, up, z).
-function toWorld(x: number, y: number, yOffset = 0): THREE.Vector3 {
-  return new THREE.Vector3(x, yOffset, -y);
-}
+const SURFACE_LABEL: Record<string, string> = {
+  asphalt: "Asphalt",
+  paving: "Paving",
+  grass: "Grass",
+  sand: "Sand",
+  rock: "Rock",
+  water: "Water",
+};
+
+const SURFACE_ROUGHNESS: Record<string, number> = {
+  asphalt: 0.08,
+  paving: 0.35,
+  grass: 0.65,
+  sand: 0.95,
+  rock: 0.6,
+  water: 1,
+};
 
 export default function DrivingGame() {
   const mountRef = useRef<HTMLDivElement>(null);
-  const hudRef = useRef<Record<string, HTMLElement | null>>({});
-  const [paused, setPaused] = useState(false);
-  const [started, setStarted] = useState(false);
-  const [settings, setSettings] = useState({ tc: true, auto: true, cockpit: false, muted: false });
-  const settingsRef = useRef(settings);
-  const pausedRef = useRef(false);
-  const toggleRef = useRef<(k: "pause" | "reset" | "tc" | "gear" | "cockpit" | "mute") => void>(() => {});
+  const telemetry = useRef<Telemetry>(createTelemetry(96));
+  const inputRef = useRef<InputManager | null>(null);
+  const actions = useRef<{ reset: () => void; pause: (v?: boolean) => void; camera: () => void; start: () => void }>({
+    reset: () => {},
+    pause: () => {},
+    camera: () => {},
+    start: () => {},
+  });
 
-  useEffect(() => {
-    settingsRef.current = settings;
-  }, [settings]);
+  const onStart = useCallback(() => {
+    actions.current.start();
+  }, []);
+  const onReset = useCallback(() => {
+    actions.current.reset();
+  }, []);
 
   useEffect(() => {
     const mount = mountRef.current;
     if (!mount) return;
+    const initial = gameStore.get();
 
-    // ---------- renderer and scene ----------
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    // ---------- renderer ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, initial.quality === "low" ? 1 : 1.75));
+    renderer.shadowMap.enabled = initial.quality !== "low";
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.0;
-    mount.appendChild(renderer.domElement);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.setClearColor(0x0a141c, 1);
+    const canvas = renderer.domElement;
+    canvas.className = "game-canvas-el";
+    mount.appendChild(canvas);
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(60, 1, 0.3, 2000);
+    const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4200);
 
-    scene.add(new THREE.HemisphereLight(0xddeeff, 0x3d5a2a, 0.9));
-    const sun = new THREE.DirectionalLight(0xfff3dc, 2.0);
-    sun.position.set(120, 220, 80);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(2048, 2048);
-    const sc = sun.shadow.camera;
-    sc.left = -90;
-    sc.right = 90;
-    sc.top = 90;
-    sc.bottom = -90;
-    sc.near = 10;
-    sc.far = 500;
-    sun.shadow.bias = -0.0008;
-    scene.add(sun);
-    scene.add(sun.target);
+    // ---------- world ----------
+    const world = createTraffic(34, window.innerWidth < 900 ? 130 : 300);
+    const env = createEnvironment(world, {
+      quality: initial.quality,
+      timeOfDay: initial.timeOfDay,
+      renderer,
+    });
+    const car = buildCarView();
+    env.scene.add(car.group);
+    const skids = createSkidMarks(4200);
+    env.scene.add(skids.mesh);
+    const director = new CameraDirector(camera);
+    director.setMode(initial.camera);
 
-    const world = createTraffic();
-    const city = buildCity(scene, world);
-
-    const carParts = buildCar();
-    const { group: car, wheelPivots, wheelSpins, brakeLights } = carParts;
-    scene.add(car);
-    // Reflections for the car's paint and metal only; the scenery keeps its own lighting.
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const carEnv = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // ---------- state ----------
+    let state: VehicleState = createState(SPAWN.x, SPAWN.y, SPAWN.heading);
+    let reversing = false;
+    let odometer = 0;
+    let damage = 0;
+    let shake = 0;
+    let quality = initial.quality;
+    let timeOfDay = initial.timeOfDay;
     let disposed = false;
-    loadCarModel(carParts, carEnv, () => disposed);
-
-    // Skid marks: a ring buffer of quads.
-    const skidPos = new Float32Array(SKID_MAX * 6 * 3);
-    const skidGeo = new THREE.BufferGeometry();
-    skidGeo.setAttribute("position", new THREE.BufferAttribute(skidPos, 3));
-    skidGeo.setDrawRange(0, 0);
-    const skidMesh = new THREE.Mesh(
-      skidGeo,
-      new THREE.MeshBasicMaterial({ color: 0x0b0b0b, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide }),
-    );
-    skidMesh.position.y = 0.01;
-    scene.add(skidMesh);
-    let skidCount = 0;
-    const lastSkid: (THREE.Vector3 | null)[] = [null, null, null, null];
 
     // ---------- audio ----------
-    // Browsers only allow sound after a key or pointer press.
     let sound: Sound | null = null;
+    let audioFailed = false;
     const ensureAudio = () => {
-      sound ??= createSound();
-      sound?.resume();
-    };
-    window.addEventListener("pointerdown", ensureAudio);
-    let lastGear = 1;
-
-    // ---------- game state ----------
-    let state: VehicleState = createState(SPAWN.x, SPAWN.y, SPAWN.heading);
-    let pendingShift: -1 | 0 | 1 = 0;
-    let reversing = false;
-    let odometer = 0; // metres
-    let shake = 0; // camera shake after a collision
-
-    // Input.
-    const keys: Record<string, boolean> = {};
-    let steerInput = 0;
-    let throttleInput = 0;
-    let brakeInput = 0;
-    let padThrottle = 0;
-    let padBrake = 0;
-    let padSteer = 0;
-    let padHandbrake = false;
-    let padHorn = false;
-    let camMode: "chase" | "cockpit" = settingsRef.current.cockpit ? "cockpit" : "chase";
-
-    function reset() {
-      // Put the car back in the nearest east-west lane.
-      const road = Math.max(-300, Math.min(300, Math.round(state.y / BLOCK) * BLOCK));
-      const x = Math.max(-290, Math.min(290, state.x));
-      state = createState(x, road + 3.5, 0);
-      reversing = false;
-      lastSkid.fill(null);
-    }
-
-    const toggle = (k: "pause" | "reset" | "tc" | "gear" | "cockpit" | "mute") => {
-      if (k === "pause") {
-        pausedRef.current = !pausedRef.current;
-        setPaused(pausedRef.current);
-      } else if (k === "reset") {
-        reset();
-      } else if (k === "tc") {
-        setSettings((s) => ({ ...s, tc: !s.tc }));
-      } else if (k === "gear") {
-        setSettings((s) => ({ ...s, auto: !s.auto }));
-      } else if (k === "cockpit") {
-        camMode = camMode === "chase" ? "cockpit" : "chase";
-        setSettings((s) => ({ ...s, cockpit: camMode === "cockpit" }));
-      } else if (k === "mute") {
-        setSettings((s) => ({ ...s, muted: !s.muted }));
-      }
-    };
-    toggleRef.current = toggle;
-
-    const onDown = (e: KeyboardEvent) => {
-      if (e.repeat) {
-        if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+      if (sound || audioFailed) {
+        sound?.resume();
         return;
       }
-      keys[e.code] = true;
+      try {
+        sound = createSound();
+        sound?.resume();
+      } catch (err) {
+        audioFailed = true;
+        console.warn("Audio unavailable", err);
+      }
+    };
+
+    // ---------- actions ----------
+    const pause = (v?: boolean) => {
+      const next = v ?? !gameStore.get().paused;
+      gameStore.set({ paused: next });
+      if (sound) {
+        if (next) sound.silence();
+        else sound.resume();
+      }
+    };
+    const start = () => {
+      gameStore.set({ started: true, paused: false });
       ensureAudio();
-      setStarted(true);
-      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
-      switch (e.code) {
-        case "KeyP":
-        case "Escape":
-          toggle("pause");
+      director.snap();
+    };
+    const reset = () => {
+      const pose = nearestRoadPose(state.x, state.y);
+      state = createState(pose.x, pose.y, pose.heading);
+      reversing = false;
+      damage = 0;
+      shake = 0;
+      odometer = 0;
+      director.snap();
+      skids.reset();
+      gameStore.set({ indicator: 0 });
+    };
+    const cameraAction = () => {
+      const mode = director.cycle();
+      gameStore.set({ camera: mode });
+    };
+    actions.current = { reset, pause, camera: cameraAction, start };
+
+    const handleAction = (action: InputAction) => {
+      ensureAudio();
+      const s = gameStore.get();
+      if (!s.started && action !== "mute" && action !== "pause") {
+        gameStore.set({ started: true, paused: false });
+        ensureAudio();
+      }
+      switch (action) {
+        case "pause":
+          pause();
           break;
-        case "KeyR":
+        case "reset":
           reset();
           break;
-        case "KeyC":
-          toggle("cockpit");
+        case "camera":
+          cameraAction();
           break;
-        case "KeyT":
-          toggle("tc");
+        case "assists":
+          gameStore.set({ assists: !s.assists });
           break;
-        case "KeyG":
-          toggle("gear");
+        case "gearbox":
+          gameStore.set({ transmission: s.transmission === "auto" ? "manual" : "auto" });
           break;
-        case "KeyM":
-          toggle("mute");
+        case "mute":
+          gameStore.set({ muted: !s.muted });
           break;
-        case "KeyE":
-          pendingShift = 1;
+        case "unit":
+          gameStore.set({ units: s.units === "kmh" ? "mph" : "kmh" });
           break;
-        case "KeyQ":
-          pendingShift = -1;
-          
+        case "hud":
+          gameStore.set({ hud: !s.hud });
           break;
-      }
-    };
-    const onUp = (e: KeyboardEvent) => {
-      keys[e.code] = false;
-    };
-    window.addEventListener("keydown", onDown);
-    window.addEventListener("keyup", onUp);
-
-    // Gamepad: left stick steers, RT throttle, LT brake, A handbrake, Y reset, B camera.
-    let prevPad: Record<number, boolean> = {};
-    function pollPad() {
-      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      const pad = Array.from(pads).find((p) => p && p.connected);
-      if (!pad) {
-        padThrottle = padBrake = padSteer = 0;
-        padHandbrake = padHorn = false;
-        return;
-      }
-      const dz = (v: number) => (Math.abs(v) < 0.08 ? 0 : v);
-      // Squared response: fine control near the centre, full lock at the edge.
-      const stick = dz(pad.axes[0] ?? 0);
-      padSteer = -Math.sign(stick) * stick * stick;
-      padHorn = !!pad.buttons[10]?.pressed;
-      padThrottle = pad.buttons[7]?.value ?? 0;
-      padBrake = pad.buttons[6]?.value ?? 0;
-      padHandbrake = !!pad.buttons[0]?.pressed;
-      const edge = (i: number, f: () => void) => {
-        const now = !!pad.buttons[i]?.pressed;
-        if (now && !prevPad[i]) f();
-        prevPad[i] = now;
-      };
-      edge(9, () => toggle("pause"));
-      edge(3, () => reset());
-      edge(1, () => toggle("cockpit"));
-      edge(5, () => {
-        pendingShift = 1;
-        
-      });
-      edge(4, () => {
-        pendingShift = -1;
-        
-      });
-    }
-
-    function readControls(dt: number): Controls {
-      // Keyboard inputs ramp like a driver's hands; gamepad is direct.
-      const kThrottle = keys["KeyW"] || keys["ArrowUp"] ? 1 : 0;
-      const kBrake = keys["KeyS"] || keys["ArrowDown"] ? 1 : 0;
-      const kSteer = (keys["KeyA"] || keys["ArrowLeft"] ? 1 : 0) - (keys["KeyD"] || keys["ArrowRight"] ? 1 : 0);
-      throttleInput = Math.max(kThrottle, padThrottle);
-      brakeInput = Math.max(kBrake, padBrake);
-      const steerTarget = Math.abs(padSteer) > 0 ? padSteer : kSteer;
-      steerInput = steerRamp(steerInput, steerTarget, Math.hypot(state.vx, state.vy), dt);
-      const handbrake = !!keys["Space"] || padHandbrake;
-      const shift = pendingShift;
-      pendingShift = 0;
-      // Holding brake at a standstill selects reverse; in reverse the pedals swap.
-      if (Math.hypot(state.vx, state.vy) < 0.8) {
-        if (brakeInput > 0.1 && throttleInput < 0.1) reversing = true;
-        else if (throttleInput > 0.1 && brakeInput < 0.1) reversing = false;
-      }
-      if (reversing) [throttleInput, brakeInput] = [brakeInput, throttleInput];
-      return {
-        reverse: reversing,
-        throttle: throttleInput,
-        brake: brakeInput,
-        steer: Math.max(-1, Math.min(1, steerInput)),
-        handbrake,
-        autoShift: settingsRef.current.auto,
-        tractionControl: settingsRef.current.tc,
-        shift,
-      };
-    }
-
-    // Skid marks from sliding tyres (world coordinates, three.js).
-    function updateSkids() {
-      const cosH = Math.cos(state.heading);
-      const sinH = Math.sin(state.heading);
-      for (let i = 0; i < 4; i++) {
-        const corners = [
-          [CAR.cgToFront, CAR.trackWidth / 2],
-          [CAR.cgToFront, -CAR.trackWidth / 2],
-          [-CAR.cgToRear, CAR.trackWidth / 2],
-          [-CAR.cgToRear, -CAR.trackWidth / 2],
-        ];
-        const [px, py] = corners[i];
-        const wx = state.x + cosH * px - sinH * py;
-        const wy = state.y + sinH * px + cosH * py;
-        if (!state.skid[i]) {
-          lastSkid[i] = null;
-          continue;
-        }
-        const cur = toWorld(wx, wy, 0);
-        const last = lastSkid[i];
-        if (last) {
-          const dir = new THREE.Vector3().subVectors(cur, last);
-          if (dir.lengthSq() > 0.0004 && dir.lengthSq() < 9) {
-            const perp = new THREE.Vector3(-dir.z, 0, dir.x).normalize().multiplyScalar(0.14);
-            const a = last.clone().add(perp);
-            const b = last.clone().sub(perp);
-            const c2 = cur.clone().add(perp);
-            const d = cur.clone().sub(perp);
-            const base = skidCount * 18;
-            const verts = [a, b, c2, b, d, c2];
-            verts.forEach((v, k) => {
-              skidPos[base + k * 3] = v.x;
-              skidPos[base + k * 3 + 1] = v.y;
-              skidPos[base + k * 3 + 2] = v.z;
-            });
-            skidCount = (skidCount + 1) % SKID_MAX;
-            skidGeo.setDrawRange(0, Math.min(skidGeo.drawRange.count + 6, SKID_MAX * 6));
-            skidGeo.attributes.position.needsUpdate = true;
-            lastSkid[i] = cur;
-          }
-        } else {
-          lastSkid[i] = cur;
+        case "guide":
+          gameStore.set({ guide: !s.guide });
+          break;
+        case "indicatorLeft":
+          gameStore.set({ indicator: s.indicator === -1 ? 0 : -1 });
+          break;
+        case "indicatorRight":
+          gameStore.set({ indicator: s.indicator === 1 ? 0 : 1 });
+          break;
+        case "headlights":
+          gameStore.set({
+            headlights: s.headlights === "auto" ? "on" : s.headlights === "on" ? "off" : "auto",
+          });
+          break;
+        case "limiter": {
+          const order = [0, 120, 160, 200];
+          const next = order[(order.indexOf(s.limiter) + 1) % order.length];
+          gameStore.set({ limiter: next });
+          break;
         }
       }
-    }
+    };
+
+    const input = new InputManager({
+      onAction: handleAction,
+      onFirstInput: ensureAudio,
+      onShift: (dir) => input.pressShift(dir),
+    });
+    inputRef.current = input;
+    input.attach();
 
     // ---------- sizing ----------
-    function resize() {
-      const w = mount!.clientWidth;
-      const h = mount!.clientHeight;
+    const resize = () => {
+      const w = mount.clientWidth || window.innerWidth;
+      const h = mount.clientHeight || window.innerHeight;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-    }
+    };
     resize();
     window.addEventListener("resize", resize);
 
-    // ---------- main loop ----------
+    const applyRendererQuality = (q: typeof quality) => {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q === "low" ? 1 : q === "medium" ? 1.4 : 1.75));
+      const shadows = q !== "low";
+      if (renderer.shadowMap.enabled !== shadows) {
+        renderer.shadowMap.enabled = shadows;
+        env.scene.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+          if (Array.isArray(mat)) mat.forEach((m) => (m.needsUpdate = true));
+          else if (mat) mat.needsUpdate = true;
+        });
+      }
+      resize();
+    };
+
+    // ---------- loop ----------
     let raf = 0;
     let last = performance.now();
     let acc = 0;
-    let uiTimer = 0;
-    const camPos = new THREE.Vector3();
-    const camTarget = new THREE.Vector3();
-    const fwd = new THREE.Vector3();
-    let fovNow = 60;
-    let camInit = false;
+    let hudTimer = 0;
+    let blinkClock = 0;
+    let prevIndicator = 0;
+    let lastGear = 1;
+    let sail = 0;
 
-    const hud = hudRef.current;
-
-    function frame(now: number) {
+    const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       const frameDt = Math.min((now - last) / 1000, 0.05);
       last = now;
 
-      pollPad();
+      const s = gameStore.get();
 
-      if (!pausedRef.current) {
+      if (s.quality !== quality) {
+        quality = s.quality;
+        env.setQuality(quality);
+        applyRendererQuality(quality);
+      }
+      if (s.timeOfDay !== timeOfDay) {
+        timeOfDay = s.timeOfDay;
+        env.setTimeOfDay(timeOfDay);
+      }
+      if (s.camera !== director.mode) director.setMode(s.camera);
+
+      const speed = Math.hypot(state.vx, state.vy);
+      input.update(frameDt, speed);
+      const drive = input.read();
+
+      // Any driving input (keyboard or touch) starts the session.
+      if (!gameStore.get().started && (drive.throttle > 0 || drive.brake > 0 || Math.abs(drive.steer) > 0.02)) {
+        gameStore.set({ started: true, paused: false });
+        ensureAudio();
+      }
+
+      if (s.started && !s.paused) {
+        // Holding the brake at a standstill selects reverse; in reverse the pedals swap.
+        if (speed < 0.8) {
+          if (drive.brake > 0.1 && drive.throttle < 0.1) reversing = true;
+          else if (drive.throttle > 0.1 && drive.brake < 0.1) reversing = false;
+        }
+        let throttle = drive.throttle;
+        let brake = drive.brake;
+        if (reversing) {
+          const t = throttle;
+          throttle = brake;
+          brake = t;
+        }
+        const controls: Controls = {
+          throttle,
+          brake,
+          steer: drive.steer,
+          handbrake: drive.handbrake,
+          autoShift: s.transmission === "auto",
+          tractionControl: s.assists,
+          shift: drive.shift,
+          reverse: reversing,
+          speedLimit: s.limiter > 0 ? s.limiter / 3.6 : 0,
+        };
+
         acc += frameDt;
+        let steps = 0;
         let impact = 0;
-        while (acc >= PHYS_DT) {
-          const c = readControls(PHYS_DT);
-          state = stepVehicle(state, c, PHYS_DT, surfaceMuAt);
+        while (acc >= PHYS_DT && steps < MAX_STEPS) {
+          state = stepVehicle(state, controls, PHYS_DT, gripAt);
           impact = Math.max(
             impact,
             collideStatic(state, CAR.mass, CAR.yawInertia),
@@ -351,291 +319,172 @@ export default function DrivingGame() {
           );
           odometer += Math.hypot(state.vx, state.vy) * PHYS_DT;
           acc -= PHYS_DT;
+          steps++;
         }
-        if (impact > 2) {
-          shake = Math.min(0.5, impact * 0.04);
+        if (steps >= MAX_STEPS) acc = 0;
+        if (impact > 1.5) {
+          shake = Math.min(0.9, shake + impact * 0.06);
+          damage = Math.min(1, damage + impact * 0.004);
           sound?.crash(impact);
         }
         stepTraffic(world, state, frameDt);
-        city.updateMovers();
-        city.updateLights(world.time);
-        updateSkids();
-      } else {
-        acc = 0;
-      }
-
-      const speed = Math.hypot(state.vx, state.vy);
-
-      // Car pose.
-      const pos = toWorld(state.x, state.y, 0);
-      car.position.copy(pos);
-      car.rotation.y = state.heading;
-      // Body roll and pitch from the suspension (the wheels stay on the road).
-      const body = car.getObjectByName("body");
-      if (body) {
-        body.rotation.x = state.rollAcc * 0.005;
-        body.rotation.z = state.pitchAcc * 0.003;
-      }
-      brakeLights.emissiveIntensity = brakeInput > 0.05 ? 1.8 : 0.4;
-
-      // Wheels: spin with wheel speed, steer the front pair (Ackermann).
-      for (let i = 0; i < 4; i++) {
-        wheelPivots[i].rotation.y = i < 2 ? angleFromSteer(state.steer, i) : 0;
-        // The axle runs along the local z axis.
-        wheelSpins[i].rotation.z -= state.omega[i] * frameDt;
-      }
-
-      // Shadow camera follows the car.
-      sun.position.set(pos.x + 120, 220, pos.z + 80);
-      sun.target.position.copy(pos);
-      sun.target.updateMatrixWorld();
-
-      // Cameras.
-      fwd.set(Math.cos(state.heading), 0, -Math.sin(state.heading));
-      if (camMode === "chase") {
-        const target = pos.clone().add(new THREE.Vector3(0, 1.2, 0));
-        const dist = 9.5 + speed * 0.05;
-        // Pull the camera in rather than letting it pass into a building.
-        let reach = dist;
-        while (reach > 2.5 && insideBuilding(state.x - Math.cos(state.heading) * reach, state.y - Math.sin(state.heading) * reach, 0.6)) reach -= 0.5;
-        const desired = pos.clone().addScaledVector(fwd, -reach).add(new THREE.Vector3(0, 3.6 + speed * 0.01, 0));
-        const k = 1 - Math.exp(-frameDt * 7);
-        if (!camInit) {
-          camera.position.copy(desired);
-          camInit = true;
-        } else {
-          camera.position.lerp(desired, k);
+        skids.update(state);
+        if (state.gear !== lastGear && speed > 2) {
+          sound?.shift();
+          lastGear = state.gear;
         }
-        camTarget.lerp(target, camInit ? k : 1);
-        camera.lookAt(camTarget);
-        fovNow += (60 + Math.min(20, speed * 0.12) - fovNow) * (1 - Math.exp(-frameDt * 3));
-      } else {
-        // Driver's eye: inside the cabin, looking down the road.
-        const eye = pos
-          .clone()
-          .addScaledVector(fwd, 0.25)
-          .add(new THREE.Vector3(0, 1.25, 0));
-        camera.position.copy(eye);
-        const look = eye.clone().addScaledVector(fwd, 20);
-        // Slight lean into the corner.
-        look.y += -state.yawRate * 0.02;
-        camera.lookAt(look);
-        camInit = false;
-        fovNow += (68 - fovNow) * (1 - Math.exp(-frameDt * 5));
-      }
-      if (camera.fov !== fovNow) {
-        camera.fov = fovNow;
-        camera.updateProjectionMatrix();
+
+        // Indicator tick.
+        if (s.indicator !== prevIndicator) {
+          prevIndicator = s.indicator;
+          blinkClock = 0;
+        }
+        if (s.indicator !== 0) {
+          blinkClock += frameDt;
+          if (blinkClock > 0.55) {
+            blinkClock = 0;
+            sound?.tick();
+          }
+        }
       }
 
-      shake *= Math.exp(-frameDt * 6);
-      camera.position.x += (Math.random() - 0.5) * shake;
-      camera.position.y += (Math.random() - 0.5) * shake;
-      renderer.render(scene, camera);
+      shake *= Math.exp(-frameDt * 5);
 
-      // Sound.
+      // ---------- car pose ----------
+      car.group.position.set(state.x, 0, -state.y);
+      car.group.rotation.y = state.heading;
+      const headlights =
+        s.headlights === "on" || (s.headlights === "auto" && env.wantsHeadlights());
+      car.update(state, frameDt, {
+        cameraMode: director.mode,
+        brake: s.paused ? 0 : drive.brake,
+        headlights,
+        indicator: s.indicator,
+        hazards: false,
+        reversing,
+        damage,
+        lowQuality: quality === "low",
+      });
+
+      // ---------- environment ----------
+      env.update(frameDt, camera, car.group.position, world.time);
+      env.updateTraffic();
+      director.update(frameDt, state, { blocked: pointBlocked, shake, paused: s.paused });
+
+      // ---------- audio ----------
+      const surf = surfaceAt(state.x, state.y);
+      const roughness = SURFACE_ROUGHNESS[surf.kind] ?? 0.2;
       if (sound) {
-        sound.horn(!pausedRef.current && (!!keys["KeyH"] || padHorn));
-        if (pausedRef.current) {
-          sound.silence();
-        } else {
-          const slip = Math.max(...state.slipAngle.map((v) => Math.abs(v) - 0.1), ...state.slipRatio.map((v) => (Math.abs(v) - 0.2) * 0.4), 0);
-          const mu = Math.min(...state.surfaceMu);
+        sound.horn(!s.paused && input.hornHeld);
+        if (s.paused) sound.silence();
+        else {
           let nearest = Infinity;
           for (const c of world.cars) nearest = Math.min(nearest, Math.hypot(c.x - state.x, c.y - state.y));
-          if (state.gear !== lastGear && speed > 2) sound.shift();
-          lastGear = state.gear;
+          for (const l of world.loopers) nearest = Math.min(nearest, Math.hypot(l.x - state.x, l.y - state.y));
+          const shoreY = Math.abs(state.x) < 150 ? -412 : -470;
+          const coast = Math.max(0, Math.min(1, 1 - Math.abs(state.y - shoreY) / 170));
+          const slip = Math.max(
+            ...state.slipAngle.map((v) => Math.abs(v) - 0.1),
+            ...state.slipRatio.map((v) => (Math.abs(v) - 0.2) * 0.4),
+            0,
+          );
           sound.update({
             rpm: state.rpm,
-            throttle: throttleInput,
+            throttle: drive.throttle,
             speed,
             slide: Math.min(1, slip * 5),
-            rough: mu < 0.7 ? 1 : mu < 0.95 ? 0.4 : 0,
-            traffic: Math.max(0, 1 - nearest / 40),
-            muted: settingsRef.current.muted,
+            rough: roughness,
+            traffic: Math.max(0, 1 - nearest / 45),
+            coast,
+            volume: s.volume,
+            muted: s.muted,
           });
         }
       }
 
-      // HUD (DOM writes at ~10 Hz, minimap every frame).
-      uiTimer += frameDt;
-      const h = hud;
-      const setText = (k: string, v: string) => {
-        const el = h[k];
-        if (el && el.textContent !== v) el.textContent = v;
-      };
-      const kmh = speed * 3.6;
-      const pct = Math.min(1, state.rpm / 8000);
-      const bar = (k: string, v: number) => {
-        const el = h[k];
-        if (el) el.style.width = `${Math.max(0, Math.min(1, v)) * 100}%`;
-      };
-      bar("throttleBar", throttleInput);
-      bar("brakeBar", brakeInput);
-      bar("rpmBar", pct);
-      const steerEl = h.steerMarker;
-      if (steerEl) steerEl.style.left = `${50 - steerInput * 40}%`;
-      // Minimap: north up, centred on the car.
-      h.map?.setAttribute("viewBox", `${state.x - MAP_SPAN / 2} ${-state.y - MAP_SPAN / 2} ${MAP_SPAN} ${MAP_SPAN}`);
-      h.arrow?.setAttribute("transform", `translate(${state.x} ${-state.y}) rotate(${(-state.heading * 180) / Math.PI})`);
-
-      if (uiTimer > 0.1) {
-        uiTimer = 0;
-        setText("speed", `${Math.round(kmh)}`);
-        setText("gear", state.gear < 0 ? "R" : `${state.gear}`);
-        setText("distance", `${(odometer / 1000).toFixed(2)} km`);
-        const onRoad = (v: number) => ROADS.some((r) => Math.abs(v - r) <= ROAD_HALF);
-        setText("area", onRoad(state.x) || onRoad(state.y) ? "Street" : "Off road");
-        const tcEl = h.tc;
-        if (tcEl) tcEl.textContent = settingsRef.current.tc ? "ASSISTS ON" : "ASSISTS OFF";
-        const gbEl = h.gearbox;
-        if (gbEl) gbEl.textContent = settingsRef.current.auto ? "AUTO" : "MANUAL";
-        const rpmEl = h.rpmText;
-        if (rpmEl) rpmEl.textContent = `${Math.round(state.rpm)}`;
-        const rpmBarEl = h.rpmBar;
-        if (rpmBarEl) rpmBarEl.classList.toggle("redline", state.rpm > 6600);
-        const sk = h.skid;
-        if (sk) sk.style.opacity = state.skid.some(Boolean) ? "1" : "0";
+      // ---------- telemetry (read by the HUD's own animation frames) ----------
+      const t = telemetry.current;
+      t.speed = speed;
+      t.rpm = state.rpm;
+      t.gear = state.gear;
+      t.throttle = drive.throttle;
+      t.brake = drive.brake;
+      t.steer = drive.steer;
+      t.handbrake = drive.handbrake;
+      t.abs = s.assists && s.started && !s.paused && drive.brake > 0.15 && speed > 3 && state.slipRatio.some((k) => k < -0.1);
+      t.tc = s.assists;
+      t.headlights = headlights;
+      t.engine = true;
+      t.slip = state.skid.some(Boolean) && speed > 3;
+      t.damaged = damage;
+      t.x = state.x;
+      t.y = state.y;
+      t.heading = state.heading;
+      t.gearbox = s.transmission === "auto" ? "AUTO" : "MANUAL";
+      t.camera = director.mode;
+      t.indicator = s.indicator;
+      t.limiter = s.limiter > 0;
+      t.paused = s.paused;
+      let dots = 0;
+      for (const c of world.cars) {
+        if (dots >= t.dots.length) break;
+        const d = t.dots[dots++];
+        d.x = c.x;
+        d.y = c.y;
+        d.heading = c.heading;
       }
-    }
+      for (const l of world.loopers) {
+        if (dots >= t.dots.length) break;
+        const d = t.dots[dots++];
+        d.x = l.x;
+        d.y = l.y;
+        d.heading = l.heading;
+      }
+      t.dotCount = dots;
 
-    function angleFromSteer(steer: number, wheel: number): number {
-      // Ackermann: inner front wheel turns more.
-      const t = Math.tan(steer);
-      const y = wheel === 0 ? CAR.trackWidth / 2 : -CAR.trackWidth / 2;
-      if (Math.abs(t) < 1e-6) return 0;
-      return Math.atan((CAR.wheelbase * t) / (CAR.wheelbase - y * t));
-    }
+      hudTimer += frameDt;
+      if (hudTimer > 0.12) {
+        hudTimer = 0;
+        t.tripKm = odometer / 1000;
+        t.area = areaAt(state.x, state.y);
+        t.surface = SURFACE_LABEL[surfaceAt(state.x, state.y).kind] ?? "Asphalt";
+      }
+
+      sail += frameDt;
+      renderer.render(env.scene, camera);
+    };
 
     raf = requestAnimationFrame(frame);
 
     return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener("keydown", onDown);
-      window.removeEventListener("keyup", onUp);
-      window.removeEventListener("resize", resize);
-      window.removeEventListener("pointerdown", ensureAudio);
-      sound?.close();
       disposed = true;
-      carEnv.dispose();
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", resize);
+      input.detach();
+      inputRef.current = null;
+      sound?.close();
+      actions.current = { reset: () => {}, pause: () => {}, camera: () => {}, start: () => {} };
+      car.dispose();
+      skids.dispose();
+      env.dispose();
       renderer.dispose();
-      renderer.domElement.remove();
+      canvas.remove();
+      void disposed;
+      void sail;
     };
   }, []);
 
-  // Pad/keyboard controls for the overlay buttons.
-  const btn = (label: string, onClick: () => void) => (
-    <button className="btn btn-ghost hud-btn" onClick={onClick} type="button">
-      {label}
-    </button>
-  );
-
   return (
     <div className="game-wrap">
-      <div ref={mountRef} className="game-canvas" tabIndex={0} />
-
-      {/* Top-left: speed, gear, rpm, timing */}
-      <div className="hud panel hud-tl">
-        <div className="speed">
-          <span ref={(el) => void (hudRef.current.speed = el)}>0</span>
-          <small>km/h</small>
-        </div>
-        <div className="row">
-          <span className="label">Gear</span>
-          <span className="value" ref={(el) => void (hudRef.current.gear = el)}>1</span>
-          <span className="mode" ref={(el) => void (hudRef.current.gearbox = el)}>AUTO</span>
-        </div>
-        <div className="rpm">
-          <div className="rpm-track">
-            <div className="rpm-fill" ref={(el) => void (hudRef.current.rpmBar = el)} />
-          </div>
-          <span className="rpm-text" ref={(el) => void (hudRef.current.rpmText = el)}>900</span>
-        </div>
-        <div className="timing">
-          <div className="row">
-            <span className="label">Trip</span>
-            <span className="value mono" ref={(el) => void (hudRef.current.distance = el)}>0.00 km</span>
-          </div>
-          <div className="row">
-            <span className="label">Area</span>
-            <span className="value" ref={(el) => void (hudRef.current.area = el)}>Street</span>
-          </div>
-        </div>
-        <div className="row small">
-          <span ref={(el) => void (hudRef.current.tc = el)}>ASSISTS ON</span>
-        </div>
-        <div className="pedals">
-          <div className="pedal"><span>Throttle</span><div className="bar"><div className="fill throttle" ref={(el) => void (hudRef.current.throttleBar = el)} /></div></div>
-          <div className="pedal"><span>Brake</span><div className="bar"><div className="fill brake" ref={(el) => void (hudRef.current.brakeBar = el)} /></div></div>
-        </div>
-        <div className="steer">
-          <div className="steer-track"><div className="steer-marker" ref={(el) => void (hudRef.current.steerMarker = el)} /></div>
-        </div>
-      </div>
-
-      {/* Top-right: city map */}
-      <div className="hud panel hud-tr">
-        <div className="map-title">City map</div>
-        <svg className="map" aria-label="City map" ref={(el) => void (hudRef.current.map = el as unknown as HTMLElement)}>
-          {ROADS.map((r) => (
-            <g key={r} fill="#8b95a3">
-              <rect x={-307} y={-r - ROAD_HALF} width={614} height={ROAD_HALF * 2} />
-              <rect x={r - ROAD_HALF} y={-307} width={ROAD_HALF * 2} height={614} />
-            </g>
-          ))}
-          {CITY.blocks.filter((b) => b.kind !== "buildings").map((b) => (
-            <rect key={`${b.x0},${b.y0}`} x={b.x0} y={-b.y1} width={b.x1 - b.x0} height={b.y1 - b.y0} fill={b.kind === "park" ? "#2f6b3a" : "#4a515c"} />
-          ))}
-          <path d="M7 0 L-5 5 L-2 0 L-5 -5 Z" fill="#ff3b30" ref={(el) => void (hudRef.current.arrow = el as unknown as HTMLElement)} />
-        </svg>
-        <div className="skidnote" ref={(el) => void (hudRef.current.skid = el)}>TYRE SQUEAL</div>
-      </div>
-
-      {/* Bottom: controls */}
-      <div className="hud panel hud-bottom">
-        <span><kbd>W</kbd> throttle</span>
-        <span><kbd>S</kbd> brake / reverse</span>
-        <span><kbd>A</kbd><kbd>D</kbd> steer</span>
-        <span><kbd>Space</kbd> handbrake</span>
-        <span><kbd>H</kbd> horn</span>
-        <span><kbd>Q</kbd><kbd>E</kbd> shift (manual)</span>
-        <span><kbd>G</kbd> gearbox</span>
-        <span><kbd>T</kbd> assists</span>
-        <span><kbd>C</kbd> camera</span>
-        <span><kbd>M</kbd> sound</span>
-        <span><kbd>R</kbd> reset</span>
-        <span><kbd>P</kbd> pause</span>
-      </div>
-
-      {!started && !paused && (
-        <div className="overlay">
-          <div className="panel card">
-            <h2>Open city</h2>
-            <p>Press any key to start. Drive anywhere: streets, car parks and green spaces. Traffic keeps left and stops at red lights.</p>
-            <p className="muted">Hold S when stopped to reverse. Press Space to slide the rear.</p>
-            <p className="muted">
-              Car model: <a style={{ color: "inherit" }} href="https://sketchfab.com/3d-models/corvette-stingray-edabade6d6074197ba73a52809e398a4" target="_blank" rel="noreferrer">Corvette Stingray</a> by Harri3D,{" "}
-              <a style={{ color: "inherit" }} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, simplified.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {paused && (
-        <div className="overlay">
-          <div className="panel card">
-            <h2>Paused</h2>
-            <div className="btn-row">
-              {btn("Resume (P)", () => toggleRef.current("pause"))}
-              {btn("Reset car (R)", () => toggleRef.current("reset"))}
-              {btn(`Assists ${settings.tc ? "on" : "off"} (T)`, () => toggleRef.current("tc"))}
-              {btn(`Gearbox ${settings.auto ? "auto" : "manual"} (G)`, () => toggleRef.current("gear"))}
-              {btn(`Camera ${settings.cockpit ? "cockpit" : "chase"} (C)`, () => toggleRef.current("cockpit"))}
-              {btn(`Sound ${settings.muted ? "off" : "on"} (M)`, () => toggleRef.current("mute"))}
-            </div>
-          </div>
-        </div>
-      )}
+      <div ref={mountRef} className="game-stage" tabIndex={0} />
+      <Dashboard telemetry={telemetry} />
+      <Minimap telemetry={telemetry} />
+      <TouchControls
+        inputRef={inputRef}
+        onCamera={() => actions.current.camera()}
+        onPause={() => actions.current.pause()}
+      />
+      <Overlays onStart={onStart} onReset={onReset} />
     </div>
   );
 }

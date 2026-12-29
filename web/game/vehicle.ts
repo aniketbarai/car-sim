@@ -107,6 +107,7 @@ export interface Controls {
   tractionControl: boolean; // cuts drive torque when the driven wheels slip
   shift: -1 | 0 | 1; // one-shot manual gear request
   reverse?: boolean; // engaged once the car is almost stopped
+  speedLimit?: number; // m/s, 0 or absent = off
 }
 
 export function createState(x = 0, y = 0, heading = 0): VehicleState {
@@ -220,38 +221,35 @@ export function stepVehicle(
   const Iw = CAR.wheelInertia;
 
   const speed = Math.hypot(s.vx, s.vy);
-  const absVx = Math.abs(s.vx);
 
   // ---- Drivetrain: gear selection and engine speed ----
   let gear = s.gear;
   let shiftTimer = Math.max(0, s.shiftTimer - dt);
-  // Road-speed engine rpm. Wheelspin does not raise the engine speed (the ECU and gearbox
-  // work from road speed), which keeps the gearbox from hunting during a launch.
-  const roadRpm = gearRpm(speed / CAR.wheelRadius, gear);
+  const drivenOmega = (s.omega[RL] + s.omega[RR]) / 2;
 
-  // While launching, the clutch slips and the engine revs toward a launch speed.
-  // The engine has its own inertia, so it lags the target.
-  const launching = c.throttle > 0 && speed < 8 && gear <= 2;
-  const launchTarget = launching ? CAR.idleRpm + c.throttle * 3800 : CAR.idleRpm;
-  const rpmTarget = Math.max(roadRpm, launchTarget);
-  const rpmEngine = Math.min(
-    CAR.redlineRpm + 200,
-    Math.max(CAR.idleRpm, s.rpm + (rpmTarget - s.rpm) * Math.min(1, dt * 12)),
-  );
-
-  const rpm = rpmEngine;
-
+  // The engine is geared to the driven wheels, so the revs follow wheelspin the same way
+  // they do in a real car. While the clutch slips away from rest the throttle holds the
+  // revs up, which is what produces a launch.
+  const wheelRpm = (g: number) => gearRpm(drivenOmega, g);
   const nearlyStopped = speed < 1;
+  const launching = c.throttle > 0.02 && speed < 9 && gear > 0 && gear <= 2;
+  const clutchRpm = launching ? CAR.idleRpm + c.throttle * 3400 : 0;
+
+  // The gearbox shifts on road speed (as an automatic does from its output shaft), while
+  // the engine speed itself follows the driven wheels.
+  const roadRpm = gearRpm(speed / R, gear);
+  let rpm = Math.max(CAR.idleRpm, Math.min(CAR.redlineRpm + 200, Math.max(wheelRpm(gear), clutchRpm)));
+
   if (c.reverse && gear > 0 && nearlyStopped) gear = -1;
   else if (!c.reverse && gear < 0 && nearlyStopped) gear = 1;
 
   if (gear < 0) {
     // No shifting in reverse.
   } else if (c.autoShift) {
-    if (shiftTimer <= 0 && gear < 6 && rpm > CAR.shiftUpRpm && c.throttle > 0.05) {
+    if (shiftTimer <= 0 && gear < 6 && roadRpm > CAR.shiftUpRpm && c.throttle > 0.05) {
       gear += 1;
       shiftTimer = CAR.shiftTime;
-    } else if (shiftTimer <= 0 && gear > 1 && rpm < CAR.shiftDownRpm) {
+    } else if (shiftTimer <= 0 && gear > 1 && roadRpm < CAR.shiftDownRpm) {
       gear -= 1;
       shiftTimer = CAR.shiftTime;
     }
@@ -264,13 +262,28 @@ export function stepVehicle(
   }
 
   const ratio = (gear < 0 ? -CAR.reverseRatio : CAR.gearRatios[gear - 1]) * CAR.finalDrive;
+  const reverseRpm = gear < 0 ? Math.min(wheelRpm(gear), CAR.redlineRpm * 0.6) : wheelRpm(gear);
+
+  // A gear change picks the new ratio up straight away; otherwise the gauge eases towards it.
+  const targetRpm = Math.max(
+    CAR.idleRpm,
+    Math.min(CAR.redlineRpm + 200, Math.max(gear < 0 ? reverseRpm : wheelRpm(gear), clutchRpm)),
+  );
+  rpm = gear !== s.gear ? targetRpm : s.rpm + (targetRpm - s.rpm) * Math.min(1, dt * 18);
+  rpm = Math.max(CAR.idleRpm, Math.min(CAR.redlineRpm + 200, rpm));
+
+  // ---- Speed limiter (driver aid): lift the throttle and brush the brakes ----
+  const limit = c.speedLimit && c.speedLimit > 0 ? c.speedLimit : 0;
+  const overLimit = limit > 0 && Math.abs(s.vx) > limit;
+  const limiterBrake = overLimit ? Math.min(0.4, (Math.abs(s.vx) - limit) * 0.3) : 0;
+  const brakePedal = Math.max(c.brake, limiterBrake);
 
   // Engine torque at the crank (engine braking when off throttle).
   let engine = 0;
-  if (shiftTimer <= 0 && rpm < CAR.redlineRpm) {
-    // Reverse is limited to a sensible parking speed.
-    engine = c.throttle * engineTorque(rpm) * (gear < 0 && speed > 9 ? 0 : 1);
-  }
+  if (shiftTimer <= 0 && c.throttle > 0 && !overLimit) engine = c.throttle * engineTorque(rpm);
+  // Rev limiter: fuel cut at the redline keeps wheelspin in check.
+  if (rpm >= CAR.redlineRpm) engine = 0;
+  if (gear < 0 && speed > 9) engine = 0;
   engine -= (1 - c.throttle) * (10 + 0.01 * rpm) * (rpm > CAR.idleRpm ? 1 : 0);
   // Torque at the rear wheels (split evenly between the two driven wheels).
   // Traction control: when the driven wheels slip past a threshold, cut drive torque.
@@ -281,6 +294,9 @@ export function stepVehicle(
   }
   const driveWheelTorque = engine * ratio * CAR.driveEfficiency * tcFactor;
   const driveTorque: [number, number, number, number] = [0, 0, driveWheelTorque / 2, driveWheelTorque / 2];
+
+  // The wheels cannot turn faster than the engine in the selected gear.
+  const omegaCap = (CAR.redlineRpm + 200) / RPM_PER_RADS / Math.max(0.2, Math.abs(ratio));
 
   // ---- Steering ----
   const targetSteer = c.steer * steerLock(speed);
@@ -321,10 +337,10 @@ export function stepVehicle(
 
   // ---- Brakes ----
   const brakeTorque: [number, number, number, number] = [
-    c.brake * CAR.brakeFront,
-    c.brake * CAR.brakeFront,
-    c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
-    c.brake * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
+    brakePedal * CAR.brakeFront,
+    brakePedal * CAR.brakeFront,
+    brakePedal * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
+    brakePedal * CAR.brakeRear + (c.handbrake ? CAR.handbrakeRear : 0),
   ];
 
   // ABS: ease off a wheel that is about to lock (part of the driver assists).
@@ -389,6 +405,8 @@ export function stepVehicle(
     let next = omega + ((driveTorque[i] + brakeSigned + reaction) / Iw) * dt;
     // A brake cannot reverse a wheel: if it would cross zero, the wheel locks at zero.
     if (tb > 0 && omega !== 0 && Math.sign(next) !== Math.sign(omega)) next = 0;
+    // No wheel can out-turn the engine in the selected gear (a hard numerical backstop).
+    if (Math.abs(next) > omegaCap) next = Math.sign(next) * omegaCap;
     omegaNext[i] = next;
 
     kappaArr[i] = kappa;
@@ -416,13 +434,13 @@ export function stepVehicle(
     const limit = (0.95 * G * Math.min(...muArr)) / s.vx;
     const wanted = Math.max(-limit, Math.min(limit, (s.vx * Math.tan(steer)) / L));
     const excess = s.yawRate - wanted;
-    if (Math.abs(excess) > 0.12) escMoment = Math.max(-5000, Math.min(5000, -(excess - Math.sign(excess) * 0.12) * 9000));
+    if (Math.abs(excess) > 0.12) escMoment = Math.max(-4600, Math.min(4600, -(excess - Math.sign(excess) * 0.12) * 8000));
   }
 
   // It also catches a slide: turn the nose back towards where the car is travelling.
   if (c.tractionControl && !c.handbrake && s.vx > 6) {
     const beta = Math.atan2(s.vy, s.vx);
-    if (Math.abs(beta) > 0.08) escMoment += (beta - Math.sign(beta) * 0.08) * 22000;
+    if (Math.abs(beta) > 0.08) escMoment += (beta - Math.sign(beta) * 0.08) * 17000;
   }
 
   let nvx = s.vx + dvx * dt;
