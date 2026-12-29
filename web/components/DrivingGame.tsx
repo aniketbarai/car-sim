@@ -3,155 +3,21 @@
 import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { buildScene } from "@/game/scenery";
+import { buildCar, loadCarModel } from "@/game/carModel";
+import { BLOCK, CITY, ROADS, ROAD_HALF, collideStatic, insideBuilding, surfaceMuAt } from "@/game/city";
+import { buildCity } from "@/game/cityScene";
+import { collideTraffic, createTraffic, stepTraffic } from "@/game/traffic";
 import { CAR, createState, stepVehicle, type Controls, type VehicleState } from "@/game/vehicle";
-import { COASTLINE_LOOP as TRACK, TRACK_BOUNDS as B, keepInsideBarriers, nearestOnTrack, surfaceMuAt } from "@/game/track";
 
-// ---------- constants ----------
 const PHYS_DT = 1 / 480; // physics step (s)
-const BEST_KEY = "carsim-best-v3";
-// "Corvette Stingray" by Harri3D, CC BY 4.0 (converted and simplified).
-const CAR_MODEL_URL = "/models/corvette.glb";
 const SKID_MAX = 6000; // skid mark segments kept in the pool
-const N = TRACK.points.length;
-
-type Best = { ms: number; splits: (number | null)[] } | null;
-
-function formatTime(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "--:--.---";
-  const total = Math.round(ms);
-  const m = Math.floor(total / 60000);
-  const s = Math.floor((total % 60000) / 1000);
-  const t = total % 1000;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(t).padStart(3, "0")}`;
-}
-
-function formatDelta(ms: number): string {
-  const sign = ms >= 0 ? "+" : "-";
-  const a = Math.abs(ms) / 1000;
-  return `${sign}${a.toFixed(3)}`;
-}
+// Start in the left lane of the central road, facing east.
+const SPAWN = { x: 30, y: 3.5, heading: 0 };
+const MAP_SPAN = 220; // metres shown across the minimap
 
 // Map game coordinates (x forward, y left) into three.js world (x, up, z).
 function toWorld(x: number, y: number, yOffset = 0): THREE.Vector3 {
   return new THREE.Vector3(x, yOffset, -y);
-}
-
-function buildCar(): {
-  group: THREE.Group;
-  wheelPivots: THREE.Group[];
-  wheelSpins: THREE.Group[];
-  brakeLights: THREE.MeshStandardMaterial;
-} {
-  const group = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: 0xd62828, roughness: 0.3, metalness: 0.5 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x14202e, roughness: 0.1, metalness: 0.6 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.6 });
-  const chrome = new THREE.MeshStandardMaterial({ color: 0xbfc5cc, roughness: 0.2, metalness: 0.9 });
-  const brakeLights = new THREE.MeshStandardMaterial({ color: 0x550000, emissive: 0xff1a1a, emissiveIntensity: 0.4 });
-  const headLights = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff6d5, emissiveIntensity: 1.2 });
-
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z = 0) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    group.add(m);
-    return m;
-  };
-
-  // Body: lower tub, bonnet, cabin, boot.
-  add(new THREE.BoxGeometry(4.3, 0.55, 1.85), paint, 0, 0.55);
-  add(new THREE.BoxGeometry(1.6, 0.12, 1.75), paint, 1.35, 0.9);
-  add(new THREE.BoxGeometry(2.1, 0.6, 1.55), glass, -0.25, 1.15);
-  add(new THREE.BoxGeometry(1.25, 0.5, 1.5), paint, -1.45, 1.0);
-  // Spoiler.
-  add(new THREE.BoxGeometry(0.35, 0.05, 1.75), dark, -2.05, 1.28);
-  add(new THREE.BoxGeometry(0.06, 0.3, 0.06), dark, -1.95, 1.1, 0.7);
-  add(new THREE.BoxGeometry(0.06, 0.3, 0.06), dark, -1.95, 1.1, -0.7);
-  // Lights.
-  add(new THREE.BoxGeometry(0.06, 0.18, 0.4), headLights, 2.17, 0.7, 0.6);
-  add(new THREE.BoxGeometry(0.06, 0.18, 0.4), headLights, 2.17, 0.7, -0.6);
-  add(new THREE.BoxGeometry(0.06, 0.16, 1.2), brakeLights, -2.17, 0.75, 0);
-  // Exhaust.
-  add(new THREE.CylinderGeometry(0.06, 0.06, 0.25, 8).rotateZ(Math.PI / 2), chrome, -2.2, 0.35, 0.4);
-  add(new THREE.CylinderGeometry(0.06, 0.06, 0.25, 8).rotateZ(Math.PI / 2), chrome, -2.2, 0.35, -0.4);
-
-  // Wheels: pivot (steering) > spinning tyre.
-  const wheelPivots: THREE.Group[] = [];
-  const wheelSpins: THREE.Group[] = [];
-  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.95 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.3, metalness: 0.8 });
-  const tyreGeo = new THREE.CylinderGeometry(CAR.wheelRadius, CAR.wheelRadius, 0.26, 20);
-  tyreGeo.rotateX(Math.PI / 2);
-  const rimGeo = new THREE.CylinderGeometry(CAR.wheelRadius * 0.6, CAR.wheelRadius * 0.6, 0.27, 12);
-  rimGeo.rotateX(Math.PI / 2);
-  const corners: [number, number][] = [
-    [CAR.cgToFront, CAR.trackWidth / 2],
-    [CAR.cgToFront, -CAR.trackWidth / 2],
-    [-CAR.cgToRear, CAR.trackWidth / 2],
-    [-CAR.cgToRear, -CAR.trackWidth / 2],
-  ];
-  for (const [px, py] of corners) {
-    const pivot = new THREE.Group();
-    // Game y (left) is three.js -z.
-    pivot.position.set(px, CAR.wheelRadius, -py);
-    const spin = new THREE.Group();
-    const tyre = new THREE.Mesh(tyreGeo, tyreMat);
-    const rim = new THREE.Mesh(rimGeo, rimMat);
-    tyre.castShadow = true;
-    spin.add(tyre, rim);
-    pivot.add(spin);
-    group.add(pivot);
-    wheelPivots.push(pivot);
-    wheelSpins.push(spin);
-  }
-
-  return { group, wheelPivots, wheelSpins, brakeLights };
-}
-
-// Replaces the placeholder boxes with the Corvette model. If loading fails, the boxes stay.
-function loadCarModel(
-  car: ReturnType<typeof buildCar>,
-  envMap: THREE.Texture,
-  isDisposed: () => boolean,
-) {
-  const loader = new GLTFLoader();
-  loader.setMeshoptDecoder(MeshoptDecoder);
-  loader.load(
-    CAR_MODEL_URL,
-    (gltf) => {
-      if (isDisposed()) return;
-      gltf.scene.traverse((o) => {
-        if (!(o instanceof THREE.Mesh)) return;
-        const mat = o.material as THREE.MeshStandardMaterial;
-        mat.envMap = envMap;
-        if (mat.name === "TailLamp") o.material = car.brakeLights;
-        o.castShadow = !mat.transparent;
-        o.receiveShadow = true;
-      });
-      car.brakeLights.envMap = envMap;
-
-      // Drop the placeholder meshes, keeping the wheel pivot groups.
-      car.group.children.filter((c) => c instanceof THREE.Mesh).forEach((c) => car.group.remove(c));
-      car.group.add(gltf.scene.getObjectByName("body")!);
-
-      (["FL", "FR", "RL", "RR"] as const).forEach((id, i) => {
-        const wheel = gltf.scene.getObjectByName(`wheel_${id}`)!;
-        const brake = gltf.scene.getObjectByName(`brake_${id}`)!;
-        car.wheelPivots[i].position.copy(wheel.position);
-        wheel.position.set(0, 0, 0);
-        brake.position.sub(car.wheelPivots[i].position);
-        car.wheelSpins[i].clear();
-        car.wheelSpins[i].add(wheel);
-        car.wheelPivots[i].add(brake); // calipers steer but do not spin
-      });
-    },
-    undefined,
-    (err) => console.error("Could not load the car model", err),
-  );
 }
 
 export default function DrivingGame() {
@@ -200,7 +66,8 @@ export default function DrivingGame() {
     scene.add(sun);
     scene.add(sun.target);
 
-    buildScene(scene);
+    const world = createTraffic();
+    const city = buildCity(scene, world);
 
     const carParts = buildCar();
     const { group: car, wheelPivots, wheelSpins, brakeLights } = carParts;
@@ -256,26 +123,27 @@ export default function DrivingGame() {
       oscB.start();
     };
 
+    const thud = (impact: number) => {
+      if (!audioCtx || settingsRef.current.muted) return;
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(35, now + 0.25);
+      gain.gain.setValueAtTime(Math.min(0.5, impact * 0.04), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    };
+
     // ---------- game state ----------
-    let state: VehicleState = createState(TRACK.points[0].x, TRACK.points[0].y, TRACK.startHeading);
-    let idx = 0;
-    let lapStart: number | null = null;
-    let passedHalf = false;
-    let lapCount = 0;
-    let elapsed = 0; // time since the first movement of the current lap (s)
-    let lapRunning = false;
-    let lastLapMs: number | null = null;
-    let currentSplits: (number | null)[] = new Array(N).fill(null);
-    let best: Best = null;
-    try {
-      const saved = window.localStorage.getItem(BEST_KEY);
-      if (saved) best = JSON.parse(saved) as Best;
-    } catch {
-      best = null;
-    }
-    let deltaMs: number | null = null;
+    let state: VehicleState = createState(SPAWN.x, SPAWN.y, SPAWN.heading);
     let pendingShift: -1 | 0 | 1 = 0;
-    let simTime = 0;
+    let reversing = false;
+    let odometer = 0; // metres
+    let shake = 0; // camera shake after a collision
 
     // Input.
     const keys: Record<string, boolean> = {};
@@ -289,15 +157,11 @@ export default function DrivingGame() {
     let camMode: "chase" | "cockpit" = settingsRef.current.cockpit ? "cockpit" : "chase";
 
     function reset() {
-      state = createState(TRACK.points[0].x, TRACK.points[0].y, TRACK.startHeading);
-      idx = 0;
-      lapStart = null;
-      lapRunning = false;
-      passedHalf = false;
-      lapCount = 0;
-      elapsed = 0;
-      deltaMs = null;
-      currentSplits = new Array(N).fill(null);
+      // Put the car back in the nearest east-west lane.
+      const road = Math.max(-300, Math.min(300, Math.round(state.y / BLOCK) * BLOCK));
+      const x = Math.max(-290, Math.min(290, state.x));
+      state = createState(x, road + 3.5, 0);
+      reversing = false;
       lastSkid.fill(null);
     }
 
@@ -411,7 +275,14 @@ export default function DrivingGame() {
       const handbrake = !!keys["Space"] || padHandbrake;
       const shift = pendingShift;
       pendingShift = 0;
+      // Holding brake at a standstill selects reverse; in reverse the pedals swap.
+      if (Math.hypot(state.vx, state.vy) < 0.8) {
+        if (brakeInput > 0.1 && throttleInput < 0.1) reversing = true;
+        else if (throttleInput > 0.1 && brakeInput < 0.1) reversing = false;
+      }
+      if (reversing) [throttleInput, brakeInput] = [brakeInput, throttleInput];
       return {
+        reverse: reversing,
         throttle: throttleInput,
         brake: brakeInput,
         steer: Math.max(-1, Math.min(1, steerInput)),
@@ -420,49 +291,6 @@ export default function DrivingGame() {
         tractionControl: settingsRef.current.tc,
         shift,
       };
-    }
-
-    // Lap timing and split tracking.
-    function updateLap(speed: number) {
-      const near = nearestOnTrack(TRACK, state.x, state.y, idx);
-      const prev = idx;
-      idx = near.index;
-
-      if (!lapRunning && speed > 1) {
-        lapRunning = true;
-        lapStart = elapsed;
-      }
-      if (lapRunning && currentSplits[idx] === null && lapStart !== null) {
-        currentSplits[idx] = (elapsed - lapStart) * 1000;
-      }
-      if (idx > N * 0.45 && idx < N * 0.55) passedHalf = true;
-
-      // Forward crossing of the start line completes a lap.
-      if (prev > N * 0.8 && idx < N * 0.2 && lapStart !== null && passedHalf) {
-        const lapMs = (elapsed - lapStart) * 1000;
-        lastLapMs = lapMs;
-        lapCount += 1;
-        if (!best || lapMs < best.ms) {
-          best = { ms: lapMs, splits: currentSplits.slice() };
-          try {
-            window.localStorage.setItem(BEST_KEY, JSON.stringify(best));
-          } catch {
-            // ignore storage errors (private mode etc.)
-          }
-        }
-        lapStart = elapsed;
-        passedHalf = false;
-        currentSplits = new Array(N).fill(null);
-        currentSplits[idx] = 0;
-      }
-
-      // Live delta against the best lap at this point on the track.
-      if (best && lapRunning && lapStart !== null) {
-        const bestAt = best.splits[idx];
-        deltaMs = bestAt === null || bestAt === undefined ? null : (elapsed - lapStart) * 1000 - bestAt;
-      } else {
-        deltaMs = null;
-      }
     }
 
     // Skid marks from sliding tyres (world coordinates, three.js).
@@ -530,7 +358,6 @@ export default function DrivingGame() {
     const camPos = new THREE.Vector3();
     const camTarget = new THREE.Vector3();
     const fwd = new THREE.Vector3();
-    const up = new THREE.Vector3(0, 1, 0);
     let fovNow = 60;
     let camInit = false;
 
@@ -545,16 +372,25 @@ export default function DrivingGame() {
 
       if (!pausedRef.current) {
         acc += frameDt;
+        let impact = 0;
         while (acc >= PHYS_DT) {
           const c = readControls(PHYS_DT);
-          const muAt = (x: number, y: number) => surfaceMuAt(TRACK, x, y);
-          state = stepVehicle(state, c, PHYS_DT, muAt);
-          keepInsideBarriers(TRACK, state, idx);
-          elapsed += PHYS_DT;
-          simTime += PHYS_DT;
+          state = stepVehicle(state, c, PHYS_DT, surfaceMuAt);
+          impact = Math.max(
+            impact,
+            collideStatic(state, CAR.mass, CAR.yawInertia),
+            collideTraffic(world, state, CAR.mass, CAR.yawInertia),
+          );
+          odometer += Math.hypot(state.vx, state.vy) * PHYS_DT;
           acc -= PHYS_DT;
         }
-        updateLap(Math.hypot(state.vx, state.vy));
+        if (impact > 2) {
+          shake = Math.min(0.5, impact * 0.04);
+          thud(impact);
+        }
+        stepTraffic(world, state, frameDt);
+        city.updateMovers();
+        city.updateLights(world.time);
         updateSkids();
       } else {
         acc = 0;
@@ -566,6 +402,12 @@ export default function DrivingGame() {
       const pos = toWorld(state.x, state.y, 0);
       car.position.copy(pos);
       car.rotation.y = state.heading;
+      // Body roll and pitch from the suspension (the wheels stay on the road).
+      const body = car.getObjectByName("body");
+      if (body) {
+        body.rotation.x = state.rollAcc * 0.005;
+        body.rotation.z = state.pitchAcc * 0.003;
+      }
       brakeLights.emissiveIntensity = brakeInput > 0.05 ? 1.8 : 0.4;
 
       // Wheels: spin with wheel speed, steer the front pair (Ackermann).
@@ -585,7 +427,10 @@ export default function DrivingGame() {
       if (camMode === "chase") {
         const target = pos.clone().add(new THREE.Vector3(0, 1.2, 0));
         const dist = 9.5 + speed * 0.05;
-        const desired = pos.clone().addScaledVector(fwd, -dist).add(new THREE.Vector3(0, 3.6 + speed * 0.01, 0));
+        // Pull the camera in rather than letting it pass into a building.
+        let reach = dist;
+        while (reach > 2.5 && insideBuilding(state.x - Math.cos(state.heading) * reach, state.y - Math.sin(state.heading) * reach, 0.6)) reach -= 0.5;
+        const desired = pos.clone().addScaledVector(fwd, -reach).add(new THREE.Vector3(0, 3.6 + speed * 0.01, 0));
         const k = 1 - Math.exp(-frameDt * 7);
         if (!camInit) {
           camera.position.copy(desired);
@@ -615,6 +460,9 @@ export default function DrivingGame() {
         camera.updateProjectionMatrix();
       }
 
+      shake *= Math.exp(-frameDt * 6);
+      camera.position.x += (Math.random() - 0.5) * shake;
+      camera.position.y += (Math.random() - 0.5) * shake;
       renderer.render(scene, camera);
 
       // Engine sound.
@@ -645,38 +493,19 @@ export default function DrivingGame() {
       bar("rpmBar", pct);
       const steerEl = h.steerMarker;
       if (steerEl) steerEl.style.left = `${50 - steerInput * 40}%`;
-      const dot = h.minimapDot;
-      if (dot) {
-        const sx = (state.x - B.minX) * B.scale + 8;
-        const sy = (B.maxY - state.y) * B.scale + 8;
-        dot.setAttribute("cx", sx.toFixed(1));
-        dot.setAttribute("cy", sy.toFixed(1));
-      }
+      // Minimap: north up, centred on the car.
+      h.map?.setAttribute("viewBox", `${state.x - MAP_SPAN / 2} ${-state.y - MAP_SPAN / 2} ${MAP_SPAN} ${MAP_SPAN}`);
+      h.arrow?.setAttribute("transform", `translate(${state.x} ${-state.y}) rotate(${(-state.heading * 180) / Math.PI})`);
 
       if (uiTimer > 0.1) {
         uiTimer = 0;
         setText("speed", `${Math.round(kmh)}`);
-        setText("gear", `${state.gear}`);
-        setText("lap", `${lapCount + 1}`);
-        setText("last", lastLapMs === null ? "--:--.---" : formatTime(lastLapMs));
-        setText("best", best ? formatTime(best.ms) : "--:--.---");
-        setText("current", lapRunning && lapStart !== null ? formatTime((elapsed - lapStart) * 1000) : "--:--.---");
-        const d = h.delta;
-        if (d) {
-          if (deltaMs === null) {
-            d.textContent = "";
-            d.className = "delta";
-          } else {
-            d.textContent = formatDelta(deltaMs);
-            d.className = `delta ${deltaMs <= 0 ? "good" : "bad"}`;
-          }
-        }
-        const near = nearestOnTrack(TRACK, state.x, state.y, idx);
-        const off = Math.abs(near.lateral) > TRACK.halfWidth;
-        const warn = h.offTrack;
-        if (warn) warn.style.opacity = off ? "1" : "0";
+        setText("gear", state.gear < 0 ? "R" : `${state.gear}`);
+        setText("distance", `${(odometer / 1000).toFixed(2)} km`);
+        const onRoad = (v: number) => ROADS.some((r) => Math.abs(v - r) <= ROAD_HALF);
+        setText("area", onRoad(state.x) || onRoad(state.y) ? "Street" : "Off road");
         const tcEl = h.tc;
-        if (tcEl) tcEl.textContent = settingsRef.current.tc ? "TC ON" : "TC OFF";
+        if (tcEl) tcEl.textContent = settingsRef.current.tc ? "ASSISTS ON" : "ASSISTS OFF";
         const gbEl = h.gearbox;
         if (gbEl) gbEl.textContent = settingsRef.current.auto ? "AUTO" : "MANUAL";
         const rpmEl = h.rpmText;
@@ -741,28 +570,16 @@ export default function DrivingGame() {
         </div>
         <div className="timing">
           <div className="row">
-            <span className="label">Lap</span>
-            <span className="value" ref={(el) => void (hudRef.current.lap = el)}>1</span>
+            <span className="label">Trip</span>
+            <span className="value mono" ref={(el) => void (hudRef.current.distance = el)}>0.00 km</span>
           </div>
           <div className="row">
-            <span className="label">Current</span>
-            <span className="value mono" ref={(el) => void (hudRef.current.current = el)}>--:--.---</span>
-          </div>
-          <div className="row">
-            <span className="label">Delta</span>
-            <span className="value mono delta" ref={(el) => void (hudRef.current.delta = el)} />
-          </div>
-          <div className="row">
-            <span className="label">Last</span>
-            <span className="value mono" ref={(el) => void (hudRef.current.last = el)}>--:--.---</span>
-          </div>
-          <div className="row">
-            <span className="label">Best</span>
-            <span className="value mono" ref={(el) => void (hudRef.current.best = el)}>--:--.---</span>
+            <span className="label">Area</span>
+            <span className="value" ref={(el) => void (hudRef.current.area = el)}>Street</span>
           </div>
         </div>
         <div className="row small">
-          <span ref={(el) => void (hudRef.current.tc = el)}>TC ON</span>
+          <span ref={(el) => void (hudRef.current.tc = el)}>ASSISTS ON</span>
         </div>
         <div className="pedals">
           <div className="pedal"><span>Throttle</span><div className="bar"><div className="fill throttle" ref={(el) => void (hudRef.current.throttleBar = el)} /></div></div>
@@ -773,32 +590,33 @@ export default function DrivingGame() {
         </div>
       </div>
 
-      {/* Top-right: track map */}
+      {/* Top-right: city map */}
       <div className="hud panel hud-tr">
-        <div className="map-title">{TRACK.name}</div>
-        <svg className="map" viewBox={`0 0 ${B.width} ${B.height}`} aria-label="Track map">
-          <polyline
-            fill="none"
-            stroke="#e7edf3"
-            strokeWidth={5}
-            strokeLinejoin="round"
-            points={TRACK.points.map((p) => `${((p.x - B.minX) * B.scale + 8).toFixed(1)},${((B.maxY - p.y) * B.scale + 8).toFixed(1)}`).join(" ")}
-          />
-          <circle r={6} fill="#ff3b30" ref={(el) => void (hudRef.current.minimapDot = el as unknown as HTMLElement)} />
+        <div className="map-title">City map</div>
+        <svg className="map" aria-label="City map" ref={(el) => void (hudRef.current.map = el as unknown as HTMLElement)}>
+          {ROADS.map((r) => (
+            <g key={r} fill="#8b95a3">
+              <rect x={-307} y={-r - ROAD_HALF} width={614} height={ROAD_HALF * 2} />
+              <rect x={r - ROAD_HALF} y={-307} width={ROAD_HALF * 2} height={614} />
+            </g>
+          ))}
+          {CITY.blocks.filter((b) => b.kind !== "buildings").map((b) => (
+            <rect key={`${b.x0},${b.y0}`} x={b.x0} y={-b.y1} width={b.x1 - b.x0} height={b.y1 - b.y0} fill={b.kind === "park" ? "#2f6b3a" : "#4a515c"} />
+          ))}
+          <path d="M7 0 L-5 5 L-2 0 L-5 -5 Z" fill="#ff3b30" ref={(el) => void (hudRef.current.arrow = el as unknown as HTMLElement)} />
         </svg>
-        <div className="offtrack" ref={(el) => void (hudRef.current.offTrack = el)}>OFF TRACK</div>
         <div className="skidnote" ref={(el) => void (hudRef.current.skid = el)}>TYRE SQUEAL</div>
       </div>
 
       {/* Bottom: controls */}
       <div className="hud panel hud-bottom">
         <span><kbd>W</kbd> throttle</span>
-        <span><kbd>S</kbd> brake</span>
+        <span><kbd>S</kbd> brake / reverse</span>
         <span><kbd>A</kbd><kbd>D</kbd> steer</span>
         <span><kbd>Space</kbd> handbrake</span>
         <span><kbd>Q</kbd><kbd>E</kbd> shift (manual)</span>
         <span><kbd>G</kbd> gearbox</span>
-        <span><kbd>T</kbd> traction</span>
+        <span><kbd>T</kbd> assists</span>
         <span><kbd>C</kbd> camera</span>
         <span><kbd>M</kbd> sound</span>
         <span><kbd>R</kbd> reset</span>
@@ -808,9 +626,9 @@ export default function DrivingGame() {
       {!started && !paused && (
         <div className="overlay">
           <div className="panel card">
-            <h2>{TRACK.name}</h2>
-            <p>Press any key to start. Tyres grip differently on asphalt, kerbs and grass. Watch the wheelspin and the load on each corner.</p>
-            <p className="muted">Set a lap, then beat it: the live delta shows whether you are up or down on your best.</p>
+            <h2>Open city</h2>
+            <p>Press any key to start. Drive anywhere: streets, car parks and green spaces. Traffic keeps left and stops at red lights.</p>
+            <p className="muted">Hold S when stopped to reverse. Press Space to slide the rear.</p>
             <p className="muted">
               Car model: <a style={{ color: "inherit" }} href="https://sketchfab.com/3d-models/corvette-stingray-edabade6d6074197ba73a52809e398a4" target="_blank" rel="noreferrer">Corvette Stingray</a> by Harri3D,{" "}
               <a style={{ color: "inherit" }} href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>, simplified.
@@ -826,7 +644,7 @@ export default function DrivingGame() {
             <div className="btn-row">
               {btn("Resume (P)", () => toggleRef.current("pause"))}
               {btn("Reset car (R)", () => toggleRef.current("reset"))}
-              {btn(`Traction ${settings.tc ? "on" : "off"} (T)`, () => toggleRef.current("tc"))}
+              {btn(`Assists ${settings.tc ? "on" : "off"} (T)`, () => toggleRef.current("tc"))}
               {btn(`Gearbox ${settings.auto ? "auto" : "manual"} (G)`, () => toggleRef.current("gear"))}
               {btn(`Camera ${settings.cockpit ? "cockpit" : "chase"} (C)`, () => toggleRef.current("cockpit"))}
               {btn(`Sound ${settings.muted ? "off" : "on"} (M)`, () => toggleRef.current("mute"))}
