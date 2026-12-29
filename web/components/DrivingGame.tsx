@@ -84,7 +84,7 @@ export default function DrivingGame() {
     const camera = new THREE.PerspectiveCamera(62, 1, 0.3, 4200);
 
     // ---------- world ----------
-    const world = createTraffic(34, window.innerWidth < 900 ? 130 : 300);
+    const world = createTraffic(window.innerWidth < 900 ? 46 : 70, window.innerWidth < 900 ? 240 : 560);
     const env = createEnvironment(world, {
       quality: initial.quality,
       timeOfDay: initial.timeOfDay,
@@ -102,6 +102,7 @@ export default function DrivingGame() {
     let reversing = false;
     let odometer = 0;
     let damage = 0;
+    let dentCooldown = 0;
     let shake = 0;
     let quality = initial.quality;
     let timeOfDay = initial.timeOfDay;
@@ -143,6 +144,7 @@ export default function DrivingGame() {
       state = createState(pose.x, pose.y, pose.heading);
       reversing = false;
       damage = 0;
+      car.repair();
       shake = 0;
       odometer = 0;
       director.snap();
@@ -311,13 +313,23 @@ export default function DrivingGame() {
         acc += frameDt;
         let steps = 0;
         let impact = 0;
+        // Velocity change from the strongest contact this frame: it points away from where the
+        // car was hit, which is where the dent goes.
+        let hitX = 0;
+        let hitY = 0;
         while (acc >= PHYS_DT && steps < MAX_STEPS) {
           state = stepVehicle(state, controls, PHYS_DT, gripAt);
-          impact = Math.max(
-            impact,
+          const vx0 = state.vx;
+          const vy0 = state.vy;
+          const contact = Math.max(
             collideStatic(state, CAR.mass, CAR.yawInertia),
             collideTraffic(world, state, CAR.mass, CAR.yawInertia),
           );
+          if (contact > impact) {
+            impact = contact;
+            hitX = state.vx - vx0;
+            hitY = state.vy - vy0;
+          }
           odometer += Math.hypot(state.vx, state.vy) * PHYS_DT;
           acc -= PHYS_DT;
           steps++;
@@ -327,7 +339,14 @@ export default function DrivingGame() {
           shake = Math.min(0.9, shake + impact * 0.06);
           damage = Math.min(1, damage + impact * 0.004);
           sound?.crash(impact);
+          const len = Math.hypot(hitX, hitY);
+          if (dentCooldown <= 0 && len > 1e-4) {
+            // Contact is on the side opposite the push. Car space: x forward, z right (vy is left-positive).
+            car.dent(new THREE.Vector2(-hitX / len, hitY / len), Math.min(0.05, impact * 0.005));
+            dentCooldown = 0.15;
+          }
         }
+        dentCooldown = Math.max(0, dentCooldown - frameDt);
         stepTraffic(world, state, frameDt);
         skids.update(state);
         if (state.gear !== lastGear && speed > 2) {

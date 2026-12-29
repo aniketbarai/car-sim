@@ -83,7 +83,7 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
     scene.environment = envMap;
     previous.dispose();
     const low = quality === "low";
-    const size = low ? 1024 : quality === "medium" ? 2048 : 2048;
+    const size = low ? 1024 : quality === "medium" ? 2048 : 4096;
     if (sky.sun.shadow.mapSize.x !== size) {
       sky.sun.shadow.mapSize.set(size, size);
       if (sky.sun.shadow.map) {
@@ -98,7 +98,7 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
     props.setQuality(q);
     grade.setQuality(q);
     movers.setQuality(q);
-    const size = q === "low" ? 1024 : q === "medium" ? 2048 : 2048;
+    const size = q === "low" ? 1024 : q === "medium" ? 2048 : 4096;
     sky.sun.shadow.mapSize.set(size, size);
     if (sky.sun.shadow.map) {
       sky.sun.shadow.map.dispose();
