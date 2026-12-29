@@ -19,5 +19,9 @@ export interface Environment {
   wantsHeadlights: () => boolean;
   nightLevel: () => number;
   updateTraffic: () => void;
+  /** Renders a frame through the colour grade. */
+  render: (camera: THREE.Camera) => void;
+  /** Call when the drawing area changes size (CSS pixels). */
+  resize: (w: number, h: number) => void;
   dispose: () => void;
 }

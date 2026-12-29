@@ -223,6 +223,7 @@ export default function DrivingGame() {
       const w = mount.clientWidth || window.innerWidth;
       const h = mount.clientHeight || window.innerHeight;
       renderer.setSize(w, h, false);
+      env.resize(w, h);
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
     };
@@ -451,7 +452,7 @@ export default function DrivingGame() {
       }
 
       sail += frameDt;
-      renderer.render(env.scene, camera);
+      env.render(camera);
     };
 
     raf = requestAnimationFrame(frame);

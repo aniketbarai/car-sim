@@ -7,10 +7,10 @@ import {
   RING,
   TUNNEL,
   mulberry32,
-  ringDistance,
   type Building,
 } from "@/game/world";
-import { addMerged, flat, instances, setAt, smoothstep, speckle, std, valueNoise2D } from "./common";
+import { addMerged, flat, instances, setAt, speckle, std } from "./common";
+import { buildDisplacementMap, mountainsFromDisplacement } from "./displacement";
 import { type Quality } from "./types";
 
 function slopeBand(x0: number, x1: number, yTop: number, yBottom: number, hBottom: number, tile: number) {
@@ -29,86 +29,6 @@ function slopeBand(x0: number, x1: number, yTop: number, yBottom: number, hBotto
   g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
   g.computeVertexNormals();
   return g;
-}
-
-function mountains(quality: Quality): THREE.Mesh {
-  const noise = valueNoise2D(913);
-  const height = (x: number, y: number) => {
-    const d = ringDistance(x, y);
-    if (d < 26) return 0;
-    // Keep the beach and the open water clear.
-    if (y < -418 && y > -480 && Math.abs(x) < 520) return 0;
-    const out = d - 26;
-    const r = Math.max(1, Math.hypot(x, y));
-    const seaward = smoothstep(-0.2, 0.5, -y / r);
-    const ramp = smoothstep(0, 460, out);
-    const ridge = noise(x * 0.0016, y * 0.0016) * 0.72 + noise(x * 0.0053, y * 0.0053) * 0.28;
-    let h = ramp * (34 + 200 * ridge) * (1 - seaward * 0.94);
-    // Distant headlands and islands out at sea.
-    const far = smoothstep(380, 1150, out);
-    h = Math.max(h, seaward * far * (24 + 170 * ridge) * smoothstep(0.34, 0.78, ridge));
-    return h;
-  };
-
-  const span = 2400;
-  const cells = quality === "low" ? 84 : quality === "medium" ? 112 : 138;
-  const step = (span * 2) / cells;
-  const pos: number[] = [];
-  const col: number[] = [];
-  const grass = new THREE.Color(0x55763f);
-  const dry = new THREE.Color(0x7e8a52);
-  const rock = new THREE.Color(0x8a857b);
-  const peak = new THREE.Color(0xd9dde0);
-  const c = new THREE.Color();
-  const a = new THREE.Vector3();
-  const b = new THREE.Vector3();
-  const n = new THREE.Vector3();
-
-  const push = (x: number, y: number, z: number) => pos.push(x, y, z);
-  for (let i = 0; i < cells; i++) {
-    for (let j = 0; j < cells; j++) {
-      const x0 = -span + i * step;
-      const x1 = x0 + step;
-      const y0 = -span + j * step;
-      const y1 = y0 + step;
-      const h00 = height(x0, y0);
-      const h10 = height(x1, y0);
-      const h01 = height(x0, y1);
-      const h11 = height(x1, y1);
-      if (Math.max(h00, h10, h01, h11) < 1.4) continue;
-      // Two triangles, flat shaded, in world coordinates (z = -y).
-      const quad = [
-        [x0, h00, -y0, x1, h10, -y0, x1, h11, -y1],
-        [x0, h00, -y0, x1, h11, -y1, x0, h01, -y1],
-      ];
-      for (const t of quad) {
-        a.set(t[3] - t[0], t[4] - t[1], t[5] - t[2]);
-        b.set(t[6] - t[0], t[7] - t[1], t[8] - t[2]);
-        n.crossVectors(a, b).normalize();
-        if (n.y < 0) n.negate();
-        const hAvg = (t[1] + t[4] + t[7]) / 3;
-        const rocky = Math.max(0, 1 - n.y) * 1.5 + smoothstep(30, 120, hAvg) * 0.55;
-        c.copy(grass)
-          .lerp(dry, smoothstep(10, 60, hAvg))
-          .lerp(rock, Math.min(1, rocky))
-          .lerp(peak, smoothstep(150, 235, hAvg));
-        for (let k = 0; k < 3; k++) {
-          push(t[k * 3], t[k * 3 + 1], t[k * 3 + 2]);
-          col.push(c.r, c.g, c.b);
-        }
-      }
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  g.computeBoundingSphere();
-  const m = new THREE.Mesh(g, std({ vertexColors: true, roughness: 1, flatShading: true }));
-  m.receiveShadow = false;
-  m.castShadow = false;
-  m.name = "mountains";
-  return m;
 }
 
 function causeway(group: THREE.Group) {
@@ -258,8 +178,9 @@ export function buildTerrain(quality: Quality, buildings: Building[]): THREE.Gro
   }
   addMerged(group, walls, rockMat);
 
-  // Mountains and distant headlands.
-  group.add(mountains(quality));
+  // Mountains and distant headlands, displaced from the height map.
+  const map = buildDisplacementMap(quality === "low" ? 256 : quality === "medium" ? 384 : 512);
+  group.add(mountainsFromDisplacement(map, quality));
 
   causeway(group);
   tunnel(group);
