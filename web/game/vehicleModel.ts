@@ -12,6 +12,29 @@ import { type CarSetup } from "@/game/state";
 // "Corvette Stingray" by Harri3D, CC BY 4.0 (converted and simplified).
 const CAR_MODEL_URL = "/models/corvette.glb";
 
+// Panel seams, a shoulder line, a grille and side vents, drawn from the shell's position in
+// normalised [0,1] coordinates (x forward, y up, z across the car). The GLB has no UVs, so this
+// is the only way to carve these details without re-modelling the car.
+const PANEL_GLSL = /* glsl */ `
+  float seam(float v, float at, float w) {
+    return 1.0 - smoothstep(0.0, w, abs(v - at));
+  }
+  float panelShade(vec3 p) {
+    float side = smoothstep(0.28, 0.42, abs(p.z - 0.5));
+    float seams = seam(p.x, 0.42, 0.0035) + seam(p.x, 0.68, 0.0035) + seam(p.x, 0.12, 0.0035);
+    seams *= side * step(0.2, p.y) * step(p.y, 0.72);
+    float shoulder = seam(p.y, 0.46, 0.005) * side;
+    // Front grille: horizontal slats in a band across the nose.
+    float grille = smoothstep(0.86, 0.9, p.x) * step(0.3, p.y) * step(p.y, 0.5) * (1.0 - smoothstep(0.3, 0.42, abs(p.z - 0.5)));
+    grille *= step(0.5, fract(p.y * 46.0));
+    // Side vents behind the door: vertical slats.
+    float vents = smoothstep(0.22, 0.26, p.x) * (1.0 - smoothstep(0.36, 0.4, p.x)) * step(0.4, p.y) * step(p.y, 0.56) * side;
+    vents *= step(0.5, fract(p.x * 70.0));
+    float k = 1.0 - 0.45 * clamp(seams + shoulder, 0.0, 1.0) - 0.5 * clamp(grille, 0.0, 1.0) - 0.4 * clamp(vents, 0.0, 1.0);
+    return k;
+  }
+`;
+
 export interface CarViewOptions {
   cameraMode: CameraMode;
   brake: number;
@@ -27,6 +50,13 @@ export interface CarView {
   group: THREE.Group;
   paint: THREE.MeshPhysicalMaterial;
   update: (state: VehicleState, dt: number, opts: CarViewOptions) => void;
+  /**
+   * Pushes a dent into the painted shell. `where` is on the car's footprint: x from -1 (rear) to 1
+   * (front), z from -1 (left) to 1 (right). `amount` is the dent depth in metres, before falloff.
+   */
+  dent: (where: THREE.Vector2, amount: number) => void;
+  /** Removes all dents (after a reset). */
+  repair: () => void;
   setHeadlightBeam: (on: boolean) => void;
   /** Paint, finish, rims, tint, headlight colour from the garage. */
   applySetup: (setup: CarSetup) => void;
@@ -265,6 +295,8 @@ export function buildCarView(opts: { onReady?: () => void } = {}): CarView {
       const body = gltf.scene.getObjectByName("body");
       if (body) bodyRoot.add(body);
       else bodyRoot.add(gltf.scene);
+      collectDentables(body ?? gltf.scene);
+      applyPanelDetail();
 
       (["FL", "FR", "RL", "RR"] as const).forEach((id, i) => {
         const wheel = gltf.scene.getObjectByName(`wheel_${id}`);
@@ -307,6 +339,132 @@ export function buildCarView(opts: { onReady?: () => void } = {}): CarView {
       if (m.geometry) m.geometry.dispose();
     });
   }
+
+  // ---- dents ----
+  // The painted shell keeps a copy of its vertices and normals so dents can be pushed in and
+  // repaired without drift.
+  const DENT_RADIUS = 0.55; // metres, world scale
+  const DENT_MAX = 0.09; // deepest dent, metres, world scale
+  type Dentable = { mesh: THREE.Mesh; geometry: THREE.BufferGeometry; base: Float32Array; normals: Float32Array; depth: Float32Array };
+  const dentables: Dentable[] = [];
+  const shellCenter = new THREE.Vector3();
+  const shellHalf = new THREE.Vector3(2.2, 0.5, 0.9);
+
+  function collectDentables(root: THREE.Object3D) {
+    root.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(root);
+    box.getCenter(shellCenter);
+    box.getSize(shellHalf).multiplyScalar(0.5);
+    root.traverse((o) => {
+      if (!(o instanceof THREE.Mesh) || o.material !== paint) return;
+      const geometry = o.geometry.clone();
+      o.geometry = geometry;
+      const pos = geometry.attributes.position as THREE.BufferAttribute;
+      const nrm = geometry.attributes.normal as THREE.BufferAttribute | undefined;
+      if (!nrm) return;
+      dentables.push({
+        mesh: o,
+        geometry,
+        base: Float32Array.from(pos.array as Float32Array),
+        normals: Float32Array.from(nrm.array as Float32Array),
+        depth: new Float32Array(pos.count),
+      });
+    });
+  }
+
+  // Normalised coordinates for the panel detail come from the shell's bounds.
+  const panelMin = new THREE.Vector3();
+  const panelSize = new THREE.Vector3(1, 1, 1);
+  function applyPanelDetail() {
+    if (dentables.length === 0) return;
+    const min = new THREE.Vector3(Infinity, Infinity, Infinity);
+    const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+    for (const d of dentables) {
+      for (let i = 0; i < d.base.length; i += 3) {
+        min.set(Math.min(min.x, d.base[i]), Math.min(min.y, d.base[i + 1]), Math.min(min.z, d.base[i + 2]));
+        max.set(Math.max(max.x, d.base[i]), Math.max(max.y, d.base[i + 1]), Math.max(max.z, d.base[i + 2]));
+      }
+    }
+    panelMin.copy(min);
+    panelSize.set(Math.max(1e-3, max.x - min.x), Math.max(1e-3, max.y - min.y), Math.max(1e-3, max.z - min.z));
+  }
+  paint.onBeforeCompile = (shader) => {
+    shader.uniforms.uPanelMin = { value: panelMin };
+    shader.uniforms.uPanelSize = { value: panelSize };
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec3 vObjPos;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvObjPos = position;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace("#include <common>", `#include <common>\nvarying vec3 vObjPos;\nuniform vec3 uPanelMin;\nuniform vec3 uPanelSize;\n${PANEL_GLSL}`)
+      .replace(
+        "#include <color_fragment>",
+        "#include <color_fragment>\n diffuseColor.rgb *= panelShade((vObjPos - uPanelMin) / uPanelSize);",
+      );
+  };
+  paint.customProgramCacheKey = () => "panel-detail-v1";
+
+  const dent = (where: THREE.Vector2, amount: number) => {
+    if (dentables.length === 0 || amount <= 0) return;
+    group.updateWorldMatrix(true, true);
+    const local = new THREE.Vector3(
+      shellCenter.x + THREE.MathUtils.clamp(where.x, -1, 1) * shellHalf.x * 0.8,
+      shellCenter.y,
+      shellCenter.z + THREE.MathUtils.clamp(where.y, -1, 1) * shellHalf.z * 0.8,
+    );
+    const worldPoint = group.localToWorld(local);
+    for (const d of dentables) {
+      const m = d.mesh;
+      m.updateWorldMatrix(true, false);
+      const c = m.worldToLocal(worldPoint.clone());
+      const scale = m.matrixWorld.getMaxScaleOnAxis();
+      const radius = DENT_RADIUS / scale;
+      const maxDepth = DENT_MAX / scale;
+      const pos = d.geometry.attributes.position as THREE.BufferAttribute;
+      const nrm = d.geometry.attributes.normal as THREE.BufferAttribute;
+      let touched = false;
+      for (let i = 0; i < pos.count; i++) {
+        const px = d.base[i * 3];
+        const py = d.base[i * 3 + 1];
+        const pz = d.base[i * 3 + 2];
+        const dx = c.x - px;
+        const dy = c.y - py;
+        const dz = c.z - pz;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist >= radius) continue;
+        const falloff = (1 - dist / radius) ** 2;
+        d.depth[i] = Math.min(maxDepth, d.depth[i] + (amount / scale) * falloff);
+        const nx = d.normals[i * 3];
+        const ny = d.normals[i * 3 + 1];
+        const nz = d.normals[i * 3 + 2];
+        // Push the vertex in along its normal.
+        pos.setXYZ(i, px - nx * d.depth[i], py - ny * d.depth[i], pz - nz * d.depth[i]);
+        // Tilt the normal toward the dent centre so the bowl catches light.
+        const k = dist > 1e-6 ? (0.6 * falloff) / dist : 0;
+        const tx = nx + dx * k;
+        const ty = ny + dy * k;
+        const tz = nz + dz * k;
+        const len = Math.hypot(tx, ty, tz) || 1;
+        nrm.setXYZ(i, tx / len, ty / len, tz / len);
+        touched = true;
+      }
+      if (touched) {
+        pos.needsUpdate = true;
+        nrm.needsUpdate = true;
+        d.geometry.computeBoundingSphere();
+      }
+    }
+  };
+
+  const repair = () => {
+    for (const d of dentables) {
+      d.depth.fill(0);
+      (d.geometry.attributes.position as THREE.BufferAttribute).array.set(d.base);
+      (d.geometry.attributes.normal as THREE.BufferAttribute).array.set(d.normals);
+      d.geometry.attributes.position.needsUpdate = true;
+      d.geometry.attributes.normal.needsUpdate = true;
+      d.geometry.computeBoundingSphere();
+    }
+  };
 
   // ---- state ----
   const travel = [0, 0, 0, 0];
@@ -410,8 +568,12 @@ export function buildCarView(opts: { onReady?: () => void } = {}): CarView {
     setHeadlightBeam(on: boolean) {
       beams.forEach((b) => (b.visible = on));
     },
+    dent,
+    repair,
     dispose() {
       disposed = true;
+      dentables.forEach((d) => d.geometry.dispose());
+      dentables.length = 0;
       disposePlaceholder();
       tyreGeo.dispose();
       rimGeo.dispose();

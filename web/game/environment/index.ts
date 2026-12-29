@@ -11,6 +11,7 @@ import { buildBuildings } from "./buildings";
 import { buildProps } from "./props";
 import { buildMovers } from "./movers";
 import { buildFurniture } from "./furniture";
+import { createColorGrade } from "./grade";
 import { disposeTree } from "./common";
 import { type Environment, type EnvironmentOptions, type Quality } from "./types";
 
@@ -26,6 +27,7 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
   const sky = createSky();
   scene.add(sky.dome, sky.sun, sky.sun.target, sky.hemi);
   scene.background = new THREE.Color(preset.fog);
+  const grade = createColorGrade(renderer, quality, opts.timeOfDay);
 
   // ---- world geometry ----
   const water = createWater(preset);
@@ -70,6 +72,7 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
   const applyPreset = (t: TimeOfDay) => {
     preset = SKY_PRESETS[t];
     sky.apply(t);
+    grade.setTimeOfDay(t);
     water.apply(preset);
     scene.fog = new THREE.Fog(preset.fog, preset.fogNear, preset.fogFar);
     (scene.background as THREE.Color).set(preset.fog);
@@ -82,7 +85,7 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
     scene.environment = envMap;
     previous.dispose();
     const low = quality === "low";
-    const size = low ? 1024 : quality === "medium" ? 2048 : 2048;
+    const size = low ? 1024 : quality === "medium" ? 2048 : 4096;
     if (sky.sun.shadow.mapSize.x !== size) {
       sky.sun.shadow.mapSize.set(size, size);
       if (sky.sun.shadow.map) {
@@ -95,8 +98,9 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
   const applyQuality = (q: Quality) => {
     quality = q;
     props.setQuality(q);
+    grade.setQuality(q);
     movers.setQuality(q);
-    const size = q === "low" ? 1024 : q === "medium" ? 2048 : 2048;
+    const size = q === "low" ? 1024 : q === "medium" ? 2048 : 4096;
     sky.sun.shadow.mapSize.set(size, size);
     if (sky.sun.shadow.map) {
       sky.sun.shadow.map.dispose();
@@ -145,7 +149,6 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
       sky.sun.position.copy(focusSnapped).addScaledVector(sunDir, 300);
       sky.sun.target.updateMatrixWorld();
 
-      sky.material.uniforms.uTime.value = time;
       water.update(dt);
       props.updateSignals(time);
       props.setNight(preset.lamps);
@@ -157,10 +160,13 @@ export function createEnvironment(world: Traffic, opts: EnvironmentOptions): Env
     wantsHeadlights: () => preset.headlights,
     nightLevel: () => preset.lamps,
     updateTraffic: () => movers.update(),
+    render: (camera) => grade.render(scene, camera),
+    resize: (w, h) => grade.resize(w, h),
     dispose() {
       disposeTree(scene);
       sky.dispose();
       water.dispose();
+      grade.dispose();
       pmrem.dispose();
       envMap.dispose();
       scene.clear();

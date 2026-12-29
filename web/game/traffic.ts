@@ -15,6 +15,9 @@ import {
   type Point,
 } from "./world";
 
+// Mass of a traffic car (kg), the same class of vehicle as the player's car.
+export const TRAFFIC_MASS = 1350;
+
 export type Light = "green" | "amber" | "red";
 const CYCLE = 30;
 
@@ -442,7 +445,13 @@ export function stepTraffic(world: Traffic, player: Body, dt: number) {
 // Collisions between the player and traffic. Returns the hardest impact speed.
 export function collideTraffic(world: Traffic, car: Body, mass: number, inertia: number): number {
   let impact = 0;
-  const test = (x: number, y: number, heading: number, speed: number, onHit: (depth: number, nx: number, ny: number) => void) => {
+  const test = (
+    x: number,
+    y: number,
+    heading: number,
+    speed: number,
+    onHit: (depth: number, nx: number, ny: number, carOffset: number) => void,
+  ) => {
     for (const a of CAR_CIRCLES) {
       for (const b of [1.2, -1.2]) {
         const ax = car.x + Math.cos(car.heading) * a;
@@ -452,48 +461,57 @@ export function collideTraffic(world: Traffic, car: Body, mass: number, inertia:
         const d = Math.hypot(ax - bx, ay - by);
         const min = CAR_RADIUS * 2;
         if (d >= min || d === 0) continue;
-        onHit(min - d, (ax - bx) / d, (ay - by) / d);
+        onHit(min - d, (ax - bx) / d, (ay - by) / d, a);
         return speed;
       }
     }
   };
   for (const other of world.cars) {
     if (Math.hypot(other.x - car.x, other.y - car.y) > 7) continue;
-    test(other.x, other.y, other.heading, other.speed, (depth, nx, ny) => {
-      // Share the overlap, so the other car is shoved too.
+    test(other.x, other.y, other.heading, other.speed, (depth, nx, ny, carOffset) => {
+      // Share the overlap, so the other car is shoved too. The torque arm is the circle that
+      // actually touched, not always the front one.
+      const out = { impulse: 0 };
+      const ovx = Math.cos(other.heading) * other.speed;
+      const ovy = Math.sin(other.heading) * other.speed;
       const speed = hit(
         car,
         nx,
         ny,
         depth / 2,
-        car.x + Math.cos(car.heading) * 1.3 - nx * CAR_RADIUS,
-        car.y + Math.sin(car.heading) * 1.3 - ny * CAR_RADIUS,
+        car.x + Math.cos(car.heading) * carOffset - nx * CAR_RADIUS,
+        car.y + Math.sin(car.heading) * carOffset - ny * CAR_RADIUS,
         mass,
         inertia,
-        Math.cos(other.heading) * other.speed,
-        Math.sin(other.heading) * other.speed,
+        ovx,
+        ovy,
+        TRAFFIC_MASS,
+        out,
       );
+      // Newton's third law: the traffic car takes the equal and opposite impulse along the normal,
+      // and keeps the speed along its own heading.
+      const dvx = (-out.impulse * nx) / TRAFFIC_MASS;
+      const dvy = (-out.impulse * ny) / TRAFFIC_MASS;
+      const along = Math.cos(other.heading) * (ovx + dvx) + Math.sin(other.heading) * (ovy + dvy);
+      other.speed = Math.max(0, along);
       other.ox -= (nx * depth) / 2;
       other.oy -= (ny * depth) / 2;
       other.x -= (nx * depth) / 2;
       other.y -= (ny * depth) / 2;
-      if (speed > 0.5) {
-        other.stunned = 2.5;
-        other.speed = 0;
-      }
+      if (speed > 0.5) other.stunned = 2.5;
       impact = Math.max(impact, speed);
     });
   }
   for (const other of world.loopers) {
     if (Math.hypot(other.x - car.x, other.y - car.y) > 7) continue;
-    test(other.x, other.y, other.heading, other.speed, (depth, nx, ny) => {
+    test(other.x, other.y, other.heading, other.speed, (depth, nx, ny, carOffset) => {
       const speed = hit(
         car,
         nx,
         ny,
         depth / 2,
-        car.x + Math.cos(car.heading) * 1.3 - nx * CAR_RADIUS,
-        car.y + Math.sin(car.heading) * 1.3 - ny * CAR_RADIUS,
+        car.x + Math.cos(car.heading) * carOffset - nx * CAR_RADIUS,
+        car.y + Math.sin(car.heading) * carOffset - ny * CAR_RADIUS,
         mass,
         inertia,
         Math.cos(other.heading) * other.speed,
