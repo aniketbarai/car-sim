@@ -55,3 +55,21 @@ for (const v0 of [8, 15, 25]) {
   for (let i=0;i<480*20;i++){ const p=s; s=stepVehicle(s,C({brake:1}),dt,()=>0.55); d+=(Math.hypot(s.vx,s.vy)+Math.hypot(p.vx,p.vy))/2*dt; if(Math.hypot(s.vx,s.vy)<0.05)break; }
   console.log("braking 100->0 on grass mu .55: distance", d.toFixed(1), "m");
 }
+// 7. Launch with traction control on
+{
+  let s = createState(0,0,0); let t=0; let t100=-1; let peak=0;
+  for (let i=0;i<480*20;i++){ s = stepVehicle(s, C({throttle:1, tractionControl:true}), dt, mu); t+=dt; peak=Math.max(peak,Math.abs(s.slipRatio[2])); if(t100<0 && Math.hypot(s.vx,s.vy)>=100/3.6) t100=t; }
+  console.log("TC launch: 0-100", t100.toFixed(2), "s, peak rear slip", peak.toFixed(2), "final gear", s.gear, "rpm", s.rpm.toFixed(0));
+}
+// 8. Speed limiter at 120 km/h
+{
+  let s = createState(0,0,0); let maxV=0;
+  for (let i=0;i<480*40;i++){ s = stepVehicle(s, C({throttle:1, speedLimit:120/3.6, tractionControl:true}), dt, mu); maxV=Math.max(maxV,Math.hypot(s.vx,s.vy)); }
+  console.log("limiter 120: max speed", (maxV*3.6).toFixed(1), "km/h, settled", (Math.hypot(s.vx,s.vy)*3.6).toFixed(1));
+}
+// 9. Reverse from rest
+{
+  let s = createState(0,0,0);
+  for (let i=0;i<480*6;i++){ s = stepVehicle(s, C({throttle:1, reverse:true, tractionControl:true}), dt, mu); }
+  console.log("reverse 6s: vx", s.vx.toFixed(2), "m/s, gear", s.gear, "rpm", s.rpm.toFixed(0));
+}
